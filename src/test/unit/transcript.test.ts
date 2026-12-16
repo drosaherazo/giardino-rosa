@@ -112,7 +112,6 @@ test('readTranscriptTail: every field from a normal session', () => {
       }),
     ])
   );
-  assert.equal(info.branch, 'main');
   assert.equal(info.tokens, 1110);
   assert.equal(info.model, 'claude-opus-5-5');
   assert.equal(info.topic, 'Fix the login bug', 'newest Topic wins');
@@ -164,11 +163,6 @@ test('readTranscriptTail: tool results and meta records are not requests', () =>
 test('readTranscriptTail: the last-prompt record stands in for a request pushed out of the tail', () => {
   const info = readTranscriptTail(transcript([assistant([text('Working on it')]), lastPrompt('Refactor the parser')]));
   assert.equal(info.prompt?.full, 'Refactor the parser');
-});
-
-test('readTranscriptTail: escaped characters in the branch name', () => {
-  const info = readTranscriptTail(transcript([user('x', { gitBranch: 'feat/"quoted"\\name' })]));
-  assert.equal(info.branch, 'feat/"quoted"\\name');
 });
 
 test('readTranscriptTail: broken and unknown lines do not break the reader', () => {

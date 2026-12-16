@@ -1,11 +1,12 @@
 // Giardino Rosa: one card per live agent Session in this VS Code window: Claude Code and the Antigravity CLI.
+// Each Service reader gives a Session snapshot; src/card.ts turns it into the Card and the Copy context.
 // Claude Code data sources (all local, read-only except where noted):
 //   ~/.claude/sessions/<pid>.json             live session registry (status, name, times)
 //   ~/.claude/state/giardino-rosa/<id>.json   exact context % and current model, copied by the status line script
-//   ~/.claude/projects/<slug>/<id>.jsonl      transcript: model, branch, last request, last activity, Topic, Recap,
+//   ~/.claude/projects/<slug>/<id>.jsonl      transcript: model, last request, last activity, Topic, Recap,
 //                                             context % fallback
 //   ~/.claude/projects/<slug>/<id>/subagents  subagent transcripts, for the active agent count
-// Antigravity CLI data sources: see src/antigravity.ts.
+// Antigravity CLI data sources: see src/antigravity.ts. The branch of every Service: see src/git.ts.
 
 import * as vscode from 'vscode';
 import * as fs from 'fs';
@@ -13,40 +14,25 @@ import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import { execFile } from 'child_process';
-import {
-  compareCards,
-  formatAge,
-  formatDuration,
-  formatWindow,
-  guessWindow,
-  kindOf,
-  modelName,
-  projectSlug,
-  stalledKind,
-  waitsOf,
-} from './format';
+import { compareCards, guessWindow, kindOf, projectSlug, stalledKind, waitsOf } from './format';
 import { AgySessions, type AgySession } from './antigravity';
-import { findAncestor, parseProcessTable } from './processes';
 import {
-  HISTORY_PROMPT_MAX,
-  HISTORY_REPLY_MAX,
-  clip,
-  cut,
-  readHistory,
-  readTranscriptTail,
-  type TranscriptInfo,
-} from './transcript';
-import type {
-  Activity,
-  CardData,
-  CardMenuContext,
-  CardOrder,
-  Kind,
-  Service,
-  SessionsMessage,
-  Waits,
-  WebviewMessage,
-} from './protocol';
+  availOf,
+  buildCard,
+  buildContextMarkdown,
+  cardName,
+  have,
+  missing,
+  valueOf,
+  type ContextUse,
+  type History,
+  type SessionSnapshot,
+  type Translate,
+} from './card';
+import { GitBranches } from './git';
+import { findAncestor, parseProcessTable } from './processes';
+import { cardText, clip, readHistory, readTranscriptTail, type TranscriptInfo } from './transcript';
+import type { CardMenuContext, CardOrder, Kind, Service, SessionsMessage, Waits, WebviewMessage } from './protocol';
 
 /**
  * One Session as the view reads it. For Claude Code, a record of ~/.claude/sessions/<pid>.json
@@ -69,12 +55,6 @@ interface RegistrySession {
   version?: string;
 }
 
-interface ContextUsage {
-  pct: number;
-  exact: boolean;
-  window?: number;
-}
-
 /** A live Session of this window and what is known about it. */
 interface SessionItem {
   session: RegistrySession;
@@ -83,9 +63,8 @@ interface SessionItem {
   kind: Kind;
   /** What the Session waits from the person, also when it is Stalled. */
   waits: Waits | undefined;
-  info: TranscriptInfo | undefined;
-  context: ContextUsage | undefined;
-  agents: number;
+  /** What the Service reader knows: the source of the Card and of the Copy context. */
+  snapshot: SessionSnapshot;
 }
 
 interface KindChange {
@@ -117,7 +96,7 @@ const SESSIONS_DIR = path.join(CLAUDE_DIR, 'sessions');
 const STATE_DIR = path.join(CLAUDE_DIR, 'state', 'giardino-rosa');
 const PROJECTS_DIR = path.join(CLAUDE_DIR, 'projects');
 
-const SERVICE_LABEL: Record<Service, string> = { claude: 'Claude Code', antigravity: 'Antigravity' };
+const t: Translate = (message, ...args) => vscode.l10n.t(message, ...args);
 // The logo of each service, in media/services. They belong to their makers: see media/services/NOTICE.md.
 const SERVICE_ICON: Record<Service, string> = { claude: 'claude.svg', antigravity: 'antigravity.png' };
 
@@ -172,15 +151,7 @@ function resumeCommand(s: RegistrySession): string | undefined {
   return s.service === 'antigravity' ? `agy --conversation ${s.sessionId}` : `claude --resume ${s.sessionId}`;
 }
 
-// Name on the card: the session name (/rename, or the conversation title), else the Topic, else the folder,
-// else the start of the id, else the service.
-function sessionName(s: RegistrySession, info: TranscriptInfo | undefined): string {
-  return (
-    s.name || (info && info.topic) || path.basename(s.cwd || '') || s.sessionId.slice(0, 8) || SERVICE_LABEL[s.service]
-  );
-}
-
-// An Antigravity process as the view reads a Session. Its title is the name, its summary the Topic.
+// An Antigravity process as the view reads a Session. It has no name of its own: the Card name is its Topic.
 function agySession(a: AgySession): RegistrySession {
   return {
     service: 'antigravity',
@@ -188,7 +159,6 @@ function agySession(a: AgySession): RegistrySession {
     pid: a.pid,
     sessionId: a.conversationId || '',
     cwd: a.cwd,
-    name: a.title,
     status: a.status,
     statusUpdatedAt: a.statusUpdatedAt,
     startedAt: a.startedAt,
@@ -206,17 +176,6 @@ function readClaudeSession(file: string): RegistrySession | undefined {
 // When the Session entered its current state: the start of the time on the card.
 function stateSince(s: RegistrySession, now = Date.now()): number {
   return s.statusUpdatedAt || s.updatedAt || s.startedAt || now;
-}
-
-function stateLabelOf(kind: Kind, waits: Waits | undefined): string {
-  const labels: Record<Kind, string> = {
-    stalled: waits === 'permission' ? vscode.l10n.t('Stalled · needs permission') : vscode.l10n.t('Stalled'),
-    working: vscode.l10n.t('Working'),
-    waiting: vscode.l10n.t('Waiting for you'),
-    permission: vscode.l10n.t('Needs permission'),
-    dead: vscode.l10n.t('Process down'),
-  };
-  return labels[kind];
 }
 
 // What the transcript tail says about the session. Cached by file mtime.
@@ -258,12 +217,7 @@ function withModel(info: TranscriptInfo | undefined, state: StatusLineState | un
   return model ? { ...info, model } : info; // a copy: `info` is the transcript cache entry
 }
 
-function contextPercent(
-  session: RegistrySession,
-  info: TranscriptInfo | undefined,
-  exact: StatusLineState | undefined
-): ContextUsage | undefined {
-  if (session.service !== 'claude') return undefined;
+function contextPercent(info: TranscriptInfo | undefined, exact: StatusLineState | undefined): ContextUse | undefined {
   if (exact && typeof exact.pct === 'number') return { pct: exact.pct, exact: true, window: exact.window };
   if (!info || info.tokens === undefined) return undefined;
   const window = guessWindow(info.model);
@@ -271,7 +225,6 @@ function contextPercent(
 }
 
 function activeAgents(session: RegistrySession): number {
-  if (session.service !== 'claude') return 0;
   const dir = path.join(PROJECTS_DIR, projectSlug(session.cwd), session.sessionId, 'subagents');
   let n = 0;
   try {
@@ -441,43 +394,10 @@ function killTree(pid: number): Promise<void> {
   });
 }
 
-// Markdown summary of a session, to paste in another session, a chat or a ticket. Local data only.
-function compactContext(it: SessionItem): string {
-  const s = it.session;
-  const info: TranscriptInfo = it.info || {};
-  const file = transcriptPath(s);
-  const history = file ? readHistory(file) : { prompts: [], reply: '' };
-  const state = stateLabelOf(it.kind, it.waits);
-  const since = it.kind === 'dead' ? '' : ` (${formatDuration(Date.now() - stateSince(s))})`;
-  const name = sessionName(s, info);
-  const lines = [`## ${name}`, ''];
-  if (info.topic && info.topic !== name) lines.push(`- ${vscode.l10n.t('Topic')}: ${info.topic}`);
-  lines.push(`- ${vscode.l10n.t('Service')}: ${SERVICE_LABEL[s.service]}`);
-  lines.push(`- ${vscode.l10n.t('State')}: ${state}${since}`);
-  if (s.cwd) lines.push(`- ${vscode.l10n.t('Folder')}: \`${s.cwd}\``);
-  if (info.branch) lines.push(`- ${vscode.l10n.t('Branch')}: \`${info.branch}\``);
-  const model = modelName(info.model);
-  const ctx = it.context
-    ? `${it.context.exact ? '' : '~'}${Math.round(it.context.pct)}%` +
-      (formatWindow(it.context.window) ? ` / ${formatWindow(it.context.window)}` : '')
-    : '';
-  const tech = [model && `${vscode.l10n.t('Model')}: ${model}`, ctx && `${vscode.l10n.t('Context used')}: ${ctx}`];
-  if (tech.some(Boolean)) lines.push(`- ${tech.filter(Boolean).join(' · ')}`);
-  const resume = resumeCommand(s);
-  if (resume) lines.push(`- ${vscode.l10n.t('Resume')}: \`${resume}\``);
-
-  if (info.recap) lines.push('', `### ${vscode.l10n.t('Recap')}`, '', info.recap.full);
-  if (history.prompts.length) {
-    lines.push('', `### ${vscode.l10n.t('Last requests')}`, '');
-    history.prompts.forEach((p, n) => {
-      const body = cut(p, HISTORY_PROMPT_MAX).replace(/\n/g, '\n   ');
-      lines.push(`${n + 1}. ${body}`);
-    });
-  }
-  if (history.reply) {
-    lines.push('', `### ${vscode.l10n.t('Last reply')}`, '', cut(history.reply, HISTORY_REPLY_MAX));
-  }
-  return lines.join('\n') + '\n';
+// The extras of Copy context: the last requests and the last reply, whole. Claude Code: from the transcript.
+function historyOf(it: SessionItem): History {
+  const file = transcriptPath(it.session);
+  return file ? readHistory(file) : { prompts: [], reply: '' };
 }
 
 // Types text into the session's terminal and submits it. Text and Enter go in two writes:
@@ -508,7 +428,7 @@ function registerCardCommands(context: vscode.ExtensionContext, model: SessionsM
     vscode.commands.registerCommand(
       'giardinoRosa.card.copyContext',
       card(async (it) => {
-        await vscode.env.clipboard.writeText(compactContext(it));
+        await vscode.env.clipboard.writeText(buildContextMarkdown(it.snapshot, Date.now(), t, historyOf(it)));
         copied(vscode.l10n.t('Compact context copied'));
       })
     ),
@@ -552,7 +472,7 @@ function registerCardCommands(context: vscode.ExtensionContext, model: SessionsM
         if (it.session.service !== 'claude') return;
         if (it.waits !== 'reply' || !it.terminal) {
           vscode.window.showInformationMessage(
-            vscode.l10n.t('The session "{0}" is not waiting for you now. Try again when it is.', sessionName(it.session, it.info))
+            vscode.l10n.t('The session "{0}" is not waiting for you now. Try again when it is.', cardName(it.snapshot))
           );
           return;
         }
@@ -588,7 +508,7 @@ async function closeSession(model: SessionsModel, id: string, withTerminal: bool
   const it = model.find(id);
   if (!it) return;
   const s = it.session;
-  const name = sessionName(s, it.info);
+  const name = cardName(it.snapshot);
 
   if (!it.alive) {
     const closeTerminal = vscode.l10n.t('Close terminal');
@@ -636,6 +556,8 @@ class SessionsModel {
   private readonly lastKinds = new Map<string, Kind>(); // session id -> kind at the previous update, to detect changes
   private readonly firstSeen = new Map<string, number>(); // card id -> place in the static card order
 
+  private readonly git = new GitBranches();
+
   constructor(private readonly agy: AgySessions) {}
 
   // Re-read everything and rebuild the list.
@@ -667,6 +589,8 @@ class SessionsModel {
 
     await this._mapTerminals(sessions.map((s) => s.pid));
 
+    // A new item keeps the snapshot of the item it replaces until refreshDerived makes a new one.
+    const before = new Map(this.items.map((i) => [i.session.key, i.snapshot]));
     this.items = sessions
       .filter((s) => this.pidToTerminal.has(s.pid))
       .map(
@@ -676,9 +600,7 @@ class SessionsModel {
           alive: true,
           kind: 'waiting',
           waits: undefined,
-          info: undefined,
-          context: undefined,
-          agents: 0,
+          snapshot: before.get(s.key) || emptySnapshot(s),
         })
       );
     this.refreshDerived();
@@ -735,13 +657,17 @@ class SessionsModel {
       const kind = kindOf(it.session.status, it.alive);
       it.waits = waitsOf(kind);
       it.kind = stalledKind(kind, now - stateSince(it.session, now), stalledAfter);
-      const state = statusLineState(it.session);
-      it.info =
-        it.session.service === 'antigravity'
-          ? agyInfo(this.agy.get(it.session.pid))
-          : withModel(transcriptInfo(transcriptPath(it.session)), state);
-      it.context = contextPercent(it.session, it.info, state);
-      it.agents = activeAgents(it.session);
+      const base = {
+        ...emptySnapshot(it.session),
+        alive: it.alive,
+        kind: it.kind,
+        waits: it.waits,
+        since: stateSince(it.session, now),
+        branch: this.git.branch(it.session.cwd),
+        active: !!it.terminal && vscode.window.activeTerminal === it.terminal,
+      };
+      it.snapshot =
+        it.session.service === 'antigravity' ? agySnapshot(base, this.agy.get(it.session.pid)) : claudeSnapshot(base);
     }
     // A session seen for the first time only records its kind: no event for sessions already open.
     // Its first sight fixes its place in the static order: the start time of the process, so that the sessions
@@ -787,85 +713,65 @@ class SessionsModel {
   }
 }
 
-// What the card shows of an Antigravity Session: its summary as the Topic, and its model. The rest is not available.
-function agyInfo(a: AgySession | undefined): TranscriptInfo | undefined {
-  return a && { topic: a.summary, model: a.model };
+// The snapshot of a Session before any Service data: what the registry gives, every component unknown.
+function emptySnapshot(s: RegistrySession): SessionSnapshot {
+  return {
+    key: s.key,
+    service: s.service,
+    pid: s.pid,
+    sessionId: s.sessionId,
+    cwd: s.cwd,
+    version: s.version,
+    alive: true,
+    kind: 'waiting',
+    since: stateSince(s),
+    startedAt: s.startedAt,
+    name: s.name,
+    topic: missing('unreadable'),
+    prompt: missing('unreadable'),
+    step: missing('unreadable'),
+    reply: missing('unreadable'),
+    context: missing('unreadable'),
+    model: missing('unreadable'),
+    branch: missing('unreadable'),
+    subagents: 0,
+    tellsPermission: s.service === 'claude',
+    resume: resumeCommand(s),
+    active: false,
+  };
 }
 
-// One card's data, with every text already localized and formatted.
-function cardOf(it: SessionItem): CardData {
-  const s = it.session;
-  const info: TranscriptInfo = it.info || {};
-  const now = Date.now();
-  const name = sessionName(s, it.info);
-  const stateLabel = stateLabelOf(it.kind, it.waits);
-
-  // Waiting with a Fresh Recap: only the Recap. Else the last request, and
-  // working: the step in progress; waiting: the end of the last reply; permission: the tool that asks.
-  // A Stalled card shows what it would show if it were not Stalled.
-  // Texts are Compact text; the tooltips carry the original.
-  const recap = it.waits === 'reply' && info.recap ? { text: info.recap.text, title: info.recap.full } : undefined;
-  let activity: Activity | undefined;
-  if (recap) activity = undefined;
-  else if (it.kind === 'working') activity = info.activity;
-  else if (it.waits === 'reply' && info.reply) activity = { type: 'text', detail: info.reply.text, full: info.reply.full };
-  else if (it.waits === 'permission' && info.activity && info.activity.type === 'tool') activity = info.activity;
-  const prompt = !recap && info.prompt ? info.prompt : undefined;
-
-  let context: CardData['context'];
-  if (it.context) {
-    const pct = Math.max(0, Math.min(100, it.context.pct));
-    const win = formatWindow(it.context.window);
-    context = {
-      pct,
-      level: pct >= 80 ? 'high' : pct >= 50 ? 'mid' : 'low',
-      label: `${it.context.exact ? '' : '~'}${Math.round(pct)}%` + (win ? ` / ${win}` : ''),
-      title: vscode.l10n.t('Context used') + (it.context.exact ? '' : ` (${vscode.l10n.t('estimate')})`),
-    };
-  }
-
-  const tip = [
-    name,
-    s.cwd,
-    `PID ${s.pid} · ${it.alive ? vscode.l10n.t('alive') : vscode.l10n.t('not running')}`,
-    s.version ? `${SERVICE_LABEL[s.service]} ${s.version}` : SERVICE_LABEL[s.service],
-    vscode.l10n.t('Click: go to its terminal · Right-click: more actions'),
-  ];
-
+// Claude Code: the transcript tail, the status line copy and the subagent transcripts.
+function claudeSnapshot(base: SessionSnapshot): SessionSnapshot {
+  const reg: RegistrySession = { service: 'claude', key: base.key, pid: base.pid, sessionId: base.sessionId, cwd: base.cwd };
+  const state = statusLineState(reg);
+  const info: TranscriptInfo = withModel(transcriptInfo(transcriptPath(reg)), state) || {};
+  const asked = info.prompt !== undefined;
   return {
-    id: s.key,
-    service: s.service,
-    serviceLabel: SERVICE_LABEL[s.service],
-    kind: it.kind,
-    name,
-    title: tip.filter(Boolean).join('\n'),
-    stateLabel,
-    duration: it.kind === 'dead' ? '' : formatDuration(now - stateSince(s, now)),
-    prompt: prompt ? prompt.text : '',
-    promptTitle: prompt ? `${vscode.l10n.t('Last request')}:\n${prompt.full}` : '',
-    recap,
-    activity: activity && { ...activity, tip: activity.full || '' },
-    context,
-    agents: it.agents || 0,
-    agentsTitle: vscode.l10n.t('{0} agents', it.agents || 0),
-    model: modelName(info.model),
-    folder: path.basename(s.cwd || ''),
-    folderTitle: s.cwd || '',
-    branch: info.branch || '',
-    age: s.startedAt ? formatAge(now - s.startedAt) : '',
-    ageTitle: vscode.l10n.t('Running for'),
-    active: vscode.window.activeTerminal === it.terminal,
-    // Context of the native menu (webview/context in package.json): its `when` clauses read these keys,
-    // and VS Code passes the object to the command.
-    menu: JSON.stringify({
-      webviewSection: 'card',
-      cardId: s.key,
-      sessionService: s.service,
-      sessionHasId: !!s.sessionId,
-      sessionKind: it.kind,
-      sessionWaits: it.waits,
-      preventDefaultContextMenuItems: true,
-    } satisfies CardMenuContext),
+    ...base,
+    topic: availOf(info.topic, asked ? 'pending' : 'no-request'),
+    prompt: availOf(info.prompt, 'no-request'),
+    step: availOf(info.activity, asked ? 'pending' : 'no-request'),
+    reply: availOf(info.reply, 'no-reply'),
+    recap: info.recap,
+    context: availOf(contextPercent(info, state), 'no-reply'),
+    model: availOf(info.model, 'no-reply'),
+    subagents: activeAgents(reg),
+  };
+}
+
+// Antigravity: what the agy reader knows of the process. A process whose daemon file is gone keeps its last values.
+function agySnapshot(base: SessionSnapshot, a: AgySession | undefined): SessionSnapshot {
+  if (!a) return base;
+  const asked = !!a.summary;
+  return {
+    ...base,
+    topic: availOf(a.title, asked ? 'pending' : 'no-request'),
+    prompt: a.summary ? have(cardText(a.summary)) : missing(a.conversationId ? 'unreadable' : 'no-request'),
+    step: missing('service'),
+    reply: missing('service'),
+    context: missing('service'),
+    model: availOf(a.model, 'unreadable'),
   };
 }
 
@@ -907,7 +813,7 @@ class SessionsView implements vscode.WebviewViewProvider {
       serviceIcons: this.serviceIcons,
       empty: vscode.l10n.t('No Claude Code or Antigravity sessions are running in the terminals of this window.'),
       newLabel: vscode.l10n.t('New session'),
-      items: this.model.items.map(cardOf),
+      items: this.model.items.map((it) => buildCard(it.snapshot, Date.now(), t)),
     };
     this.view.webview.postMessage(msg);
   }
@@ -949,18 +855,20 @@ function notifyChange({ item, from, to }: KindChange): void {
   // You already look at it: the window has focus and its terminal is the active one.
   if (vscode.window.state.focused && vscode.window.activeTerminal === item.terminal) return;
 
-  const info: TranscriptInfo = item.info || {};
-  const name = sessionName(item.session, info);
+  const snap = item.snapshot;
+  const name = cardName(snap);
   const go = vscode.l10n.t('Go to terminal');
   let message: string;
   if (to === 'permission') {
-    const a = info.activity && info.activity.type === 'tool' ? info.activity : undefined;
+    const step = valueOf(snap.step);
+    const a = step && step.type === 'tool' ? step : undefined;
     message = a
       ? vscode.l10n.t('{0} needs permission: {1}', name, [a.title, a.detail].filter(Boolean).join(' · '))
       : vscode.l10n.t('{0} needs permission.', name);
   } else {
     // Notifications keep the original text, not the Compact text of the card.
-    const reply = info.reply ? clip(info.reply.full) : '';
+    const r = valueOf(snap.reply);
+    const reply = r ? clip(r.full) : '';
     message = reply ? vscode.l10n.t('{0} is waiting for you: {1}', name, reply) : vscode.l10n.t('{0} is waiting for you.', name);
   }
   const show = to === 'permission' ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;

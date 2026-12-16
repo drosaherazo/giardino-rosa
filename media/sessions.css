@@ -387,6 +387,17 @@ body {
   text-overflow: ellipsis;
 }
 
+/* Unavailable components (ADR 0003): the same icon and place, dimmed, with "—"; the reason is in the tooltip */
+
+.chip.na,
+.prompt.na,
+.activity.na,
+.ctx.na .ctx-label {
+  opacity: 0.55;
+}
+.ctx.na .bar { opacity: 0.45; }
+.activity.na .act-detail { color: var(--muted); }
+
 /* Icons */
 
 .ico {

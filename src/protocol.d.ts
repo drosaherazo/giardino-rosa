@@ -22,6 +22,19 @@ export interface Activity {
   full?: string;
 }
 
+/**
+ * One Required component as the Card shows it (ADR 0003). An Unavailable component has the text "—",
+ * the reason in its tooltip, and an `aria` text that says "not available" and why.
+ */
+export interface CardField {
+  text: string;
+  /** Tooltip. */
+  title: string;
+  /** Text for screen readers. */
+  aria: string;
+  unavailable: boolean;
+}
+
 /** One Card's data, with every text already localized and formatted. */
 export interface CardData {
   id: string;
@@ -29,23 +42,27 @@ export interface CardData {
   /** Name of the service: the tooltip of its logo and part of the card label. */
   serviceLabel: string;
   kind: Kind;
+  /** The session name, else the Topic, else the folder. */
   name: string;
+  /** The Topic: the tooltip of the name. */
+  topic: CardField;
   title: string;
   stateLabel: string;
+  stateTitle: string;
   duration: string;
-  prompt: string;
-  promptTitle: string;
+  /** Absent only when a Fresh Recap takes its place. */
+  prompt?: CardField;
+  /** Conditional component: only a Fresh Recap. */
   recap?: { text: string; title: string };
-  activity?: Activity & { tip: string };
-  context?: { pct: number; level: 'low' | 'mid' | 'high'; label: string; title: string };
-  agents: number;
-  agentsTitle: string;
-  model: string;
-  folder: string;
-  folderTitle: string;
-  branch: string;
-  age: string;
-  ageTitle: string;
+  /** Absent only when a Fresh Recap takes its place. `head` is the tool name of a tool step. */
+  activity?: CardField & { type: 'tool' | 'text'; head: string };
+  context: CardField & { pct: number; level: 'low' | 'mid' | 'high' };
+  /** Conditional component: absent when no subagent runs. `count` is empty when the Service gives no number. */
+  agents?: { count: string; title: string };
+  model: CardField;
+  folder: CardField;
+  branch: CardField;
+  age: CardField;
   active: boolean;
   /** JSON for data-vscode-context: the native card menu reads it. */
   menu: string;
