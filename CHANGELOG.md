@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- Notifications when a session finishes a turn and waits for you, or needs permission, with a button to go to its terminal. The `giardinoRosa.notifications` setting selects `all`, `permission` or `off`.
+- The time in the current state shows seconds only during the first minute (`42s`), then minutes (`5m`, `1h 05m`).
+
 ## 0.3.0
 
 - Each card has a **×** button to close the session. A dialog asks you to confirm. You can keep the terminal open or close it too.

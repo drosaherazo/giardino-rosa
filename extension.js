@@ -73,7 +73,7 @@ function formatDuration(ms) {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
-  if (m) return `${m}m ${String(s % 60).padStart(2, '0')}s`;
+  if (m) return `${m}m`; // seconds only during the first minute
   return `${s}s`;
 }
 
@@ -476,6 +476,9 @@ class SessionsModel {
     this.procTablePids = '';
     this.pidToTerminal = new Map(); // claude pid -> vscode.Terminal
     this.loading = undefined;
+    this.lastKinds = new Map(); // session id -> kind at the previous update, to detect changes
+    this._onDidChangeKind = new vscode.EventEmitter();
+    this.onDidChangeKind = this._onDidChangeKind.event; // { item, from, to }
   }
 
   // Re-read everything and rebuild the list.
@@ -555,12 +558,23 @@ class SessionsModel {
       it.context = contextPercent(it.session, it.info);
       it.agents = activeAgents(it.session);
     }
+    // A session seen for the first time only records its kind: no event for sessions already open.
+    const changes = [];
+    for (const it of this.items) {
+      const id = it.session.sessionId;
+      const from = this.lastKinds.get(id);
+      if (from && from !== it.kind) changes.push({ item: it, from, to: it.kind });
+      this.lastKinds.set(id, it.kind);
+    }
+    const ids = new Set(this.items.map((i) => i.session.sessionId));
+    for (const id of this.lastKinds.keys()) if (!ids.has(id)) this.lastKinds.delete(id);
     this.items.sort((a, b) => {
       const r = RANK[a.kind] - RANK[b.kind];
       if (r) return r;
       return (a.session.statusUpdatedAt || 0) - (b.session.statusUpdatedAt || 0); // longest first
     });
     this._onDidChange.fire();
+    for (const c of changes) this._onDidChangeKind.fire(c);
   }
 
   waitingCount() {
@@ -701,6 +715,35 @@ class SessionsView {
   }
 }
 
+// A notification when a session starts to need you. Setting giardinoRosa.notifications:
+// "all" (waits for you or needs permission), "permission" (only permission), "off".
+function notifyChange({ item, from, to }) {
+  if (to !== 'waiting' && to !== 'permission') return;
+  if (to === 'waiting' && from !== 'working') return; // only a finished turn, not permission -> waiting
+  const mode = vscode.workspace.getConfiguration('giardinoRosa').get('notifications', 'all');
+  if (mode === 'off' || (mode === 'permission' && to !== 'permission')) return;
+  // You already look at it: the window has focus and its terminal is the active one.
+  if (vscode.window.state.focused && vscode.window.activeTerminal === item.terminal) return;
+
+  const s = item.session;
+  const name = s.name || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
+  const info = item.info || {};
+  const go = vscode.l10n.t('Go to terminal');
+  let message;
+  if (to === 'permission') {
+    const a = info.activity && info.activity.type === 'tool' ? info.activity : undefined;
+    message = a
+      ? vscode.l10n.t('{0} needs permission: {1}', name, [a.title, a.detail].filter(Boolean).join(' · '))
+      : vscode.l10n.t('{0} needs permission.', name);
+  } else {
+    message = info.reply ? vscode.l10n.t('{0} is waiting for you: {1}', name, info.reply) : vscode.l10n.t('{0} is waiting for you.', name);
+  }
+  const show = to === 'permission' ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+  show(message, go).then((pick) => {
+    if (pick === go && item.terminal) item.terminal.show(false);
+  });
+}
+
 function activate(context) {
   const model = new SessionsModel();
   const view = new SessionsView(context, model);
@@ -710,6 +753,7 @@ function activate(context) {
     view.updateBadge();
     view.post();
   });
+  model.onDidChangeKind(notifyChange);
 
   // Debounced full reload when files or terminals change.
   let reloadTimer;

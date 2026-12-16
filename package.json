@@ -2,7 +2,7 @@
   "name": "giardino-rosa",
   "displayName": "Giardino Rosa",
   "description": "%description%",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "giardino",
   "license": "MIT",
   "engines": {
@@ -100,6 +100,21 @@
               }
             }
           }
+        },
+        "giardinoRosa.notifications": {
+          "type": "string",
+          "enum": [
+            "all",
+            "permission",
+            "off"
+          ],
+          "default": "all",
+          "enumDescriptions": [
+            "%config.notifications.all%",
+            "%config.notifications.permission%",
+            "%config.notifications.off%"
+          ],
+          "markdownDescription": "%config.notifications%"
         }
       }
     }

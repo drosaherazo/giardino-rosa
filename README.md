@@ -4,7 +4,7 @@ A VS Code sidebar view that shows one card for each Claude Code session that run
 
 Each card shows:
 
-- **State and time in that state**: working, waiting for you, needs permission, or process down. A colored bar and dot mark the state.
+- **State and time in that state** (seconds only during the first minute, then minutes): working, waiting for you, needs permission, or process down. A colored bar and dot mark the state.
 - **Last request**: the start of the last message you wrote to the session.
 - **Current step**: when the session works, the tool it runs and its target. When it waits for you, the end of its last reply. When it needs permission, the tool that asks.
 - **Context used**: a bar with the percentage of the context window that the session uses. The bar turns yellow at 50% and red at 80%.
@@ -12,6 +12,10 @@ Each card shows:
 - **Model, folder, git branch and session age.**
 
 Sessions that need you show first. Click a card, or press Enter on it, to focus the terminal of that session. The card of the active terminal has a stronger border. The rose icon in the activity bar shows how many sessions wait for you. Colors come from the active theme.
+
+## Notifications
+
+When a session finishes a turn and waits for you, or needs permission, VS Code shows a notification with the end of the last reply or the tool that asks. Click **Go to terminal** to open the session. There is no notification when the window has focus and the session's terminal is the active one. The `giardinoRosa.notifications` setting selects `all`, `permission` or `off`.
 
 ## Close a session
 
@@ -40,7 +44,7 @@ Only Claude Code sessions show as cards. The other agents run in their terminal,
 
 ```sh
 npx @vscode/vsce package
-code --install-extension giardino-rosa-0.3.0.vsix
+code --install-extension giardino-rosa-0.4.0.vsix
 ```
 
 ## Exact context percentage
@@ -62,6 +66,7 @@ The extension does not send data to any network service.
 
 - Only sessions in the integrated terminal show. Sessions in the graphical panel of the official extension do not show.
 - The rose icon shows its count after you open the view once in the window. VS Code creates the view only then.
+- Notifications show inside VS Code only. If the window is minimized or behind other windows, you see them when you come back.
 - The session registry and transcript formats are internal to Claude Code. A new version of Claude Code can change it.
 
 ## License

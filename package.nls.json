@@ -6,5 +6,9 @@
   "config.agents": "More agent CLIs for the **New agent session** launcher. The launcher already finds Claude Code, Gemini CLI, Codex CLI, Copilot CLI, Cursor Agent, OpenCode, Qwen Code, Aider, Amp and Goose on `PATH`.",
   "config.agents.label": "Name that shows in the launcher.",
   "config.agents.command": "Command line that the new terminal runs.",
-  "config.agents.description": "Text next to the name, for example the vendor."
+  "config.agents.description": "Text next to the name, for example the vendor.",
+  "config.notifications": "When to show a notification for a Claude Code session of this window. There is no notification when the window has focus and the session's terminal is the active one.",
+  "config.notifications.all": "When a session finishes a turn and waits for you, and when it needs permission.",
+  "config.notifications.permission": "Only when a session needs permission.",
+  "config.notifications.off": "Never."
 }

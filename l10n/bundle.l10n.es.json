@@ -27,5 +27,10 @@
   "In which folder?": "¿En qué carpeta?",
   "Other folder…": "Otra carpeta…",
   "Start here": "Abrir aquí",
-  "No agent CLI was found on PATH. Install one, or add it with the giardinoRosa.agents setting.": "No hay ninguna CLI de agente en el PATH. Instala una o añádela con el ajuste giardinoRosa.agents."
+  "No agent CLI was found on PATH. Install one, or add it with the giardinoRosa.agents setting.": "No hay ninguna CLI de agente en el PATH. Instala una o añádela con el ajuste giardinoRosa.agents.",
+  "Go to terminal": "Ir a la terminal",
+  "{0} needs permission: {1}": "{0} pide permiso: {1}",
+  "{0} needs permission.": "{0} pide permiso.",
+  "{0} is waiting for you: {1}": "{0} te espera: {1}",
+  "{0} is waiting for you.": "{0} te espera."
 }
