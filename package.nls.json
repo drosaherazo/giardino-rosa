@@ -1,5 +1,10 @@
 {
   "description": "One card per Claude Code session in this window: state, last request, current step, context used, model, branch and process health. Click a card to focus its terminal.",
   "view.sessions": "Sessions",
-  "command.refresh": "Refresh sessions"
+  "command.refresh": "Refresh sessions",
+  "command.newSession": "New agent session",
+  "config.agents": "More agent CLIs for the **New agent session** launcher. The launcher already finds Claude Code, Gemini CLI, Codex CLI, Copilot CLI, Cursor Agent, OpenCode, Qwen Code, Aider, Amp and Goose on `PATH`.",
+  "config.agents.label": "Name that shows in the launcher.",
+  "config.agents.command": "Command line that the new terminal runs.",
+  "config.agents.description": "Text next to the name, for example the vendor."
 }

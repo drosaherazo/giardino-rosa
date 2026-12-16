@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Each card has a **×** button to close the session. A dialog asks you to confirm. You can keep the terminal open or close it too.
+- New command **New agent session** (the **+** in the view title and the button in the empty view): starts Claude Code, Gemini CLI, Codex CLI or another agent CLI found on `PATH`, in the folder you select. The `giardinoRosa.agents` setting adds more CLIs.
+
 ## 0.2.0
 
 - The view shows one card per session instead of one line. Each card adds the last request, the current step or the end of the last reply, a context bar, the model, the folder, the git branch and the session age.

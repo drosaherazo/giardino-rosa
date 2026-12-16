@@ -2,7 +2,7 @@
   "name": "giardino-rosa",
   "displayName": "Giardino Rosa",
   "description": "%description%",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "giardino",
   "license": "MIT",
   "engines": {
@@ -15,7 +15,10 @@
     "claude",
     "claude code",
     "sessions",
-    "agents"
+    "agents",
+    "gemini",
+    "codex",
+    "launcher"
   ],
   "main": "./extension.js",
   "l10n": "./l10n",
@@ -44,19 +47,61 @@
     },
     "commands": [
       {
+        "command": "giardinoRosa.newSession",
+        "title": "%command.newSession%",
+        "icon": "$(add)",
+        "category": "Giardino Rosa"
+      },
+      {
         "command": "giardinoRosa.refresh",
         "title": "%command.refresh%",
-        "icon": "$(refresh)"
+        "icon": "$(refresh)",
+        "category": "Giardino Rosa"
       }
     ],
     "menus": {
       "view/title": [
         {
+          "command": "giardinoRosa.newSession",
+          "when": "view == giardinoRosa.sessions",
+          "group": "navigation@1"
+        },
+        {
           "command": "giardinoRosa.refresh",
           "when": "view == giardinoRosa.sessions",
-          "group": "navigation"
+          "group": "navigation@2"
         }
       ]
+    },
+    "configuration": {
+      "title": "Giardino Rosa",
+      "properties": {
+        "giardinoRosa.agents": {
+          "type": "array",
+          "default": [],
+          "markdownDescription": "%config.agents%",
+          "items": {
+            "type": "object",
+            "required": [
+              "command"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "%config.agents.label%"
+              },
+              "command": {
+                "type": "string",
+                "description": "%config.agents.command%"
+              },
+              "description": {
+                "type": "string",
+                "description": "%config.agents.description%"
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

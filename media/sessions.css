@@ -114,6 +114,38 @@ body {
   background: var(--tint);
 }
 
+/* Close button: shows on hover or keyboard focus of the card */
+
+.close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: -3px -4px -3px 0;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s;
+}
+.card:hover .close,
+.card:focus-within .close,
+.card.dead .close { opacity: 1; }
+.close:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, var(--line));
+}
+.close:focus-visible {
+  opacity: 1;
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
 /* State pill */
 
 .state {
@@ -263,6 +295,20 @@ body {
   color: var(--muted);
 }
 .empty p { margin: 0; line-height: 1.5; }
+.empty .new {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border: none;
+  border-radius: 2px;
+  font: inherit;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  cursor: pointer;
+}
+.empty .new:hover { background: var(--vscode-button-hoverBackground); }
+.empty .new:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .empty .rose {
   width: 40px;
   height: 40px;
@@ -279,6 +325,6 @@ body {
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .card, .fill { transition: none; }
+  .card, .fill, .close { transition: none; }
   .card.enter, .dot { animation: none !important; }
 }

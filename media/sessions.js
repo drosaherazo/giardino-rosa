@@ -17,6 +17,8 @@
     folder: '<path d="M1.5 4.5a1 1 0 0 1 1-1h3.3l1.5 1.5h6.2a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/>',
     branch:
       '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 2.6-2.2 3.4-6 4.6"/>',
+    close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+    plus: '<path d="M8 3v10M3 8h10"/>',
     clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.3 1.4"/>',
     rose:
       '<path d="M6.5 5.5c0 4 2.4 6.5 5.5 6.5s5.5-2.5 5.5-6.5c-1.6.4-2.9 1.2-3.6 2.3C13.4 5.6 12.8 3.8 12 2.5c-.8 1.3-1.4 3.1-1.9 5.3-.7-1.1-2-1.9-3.6-2.3z"/><path d="M10.1 7.8c.3 1.6 1 2.5 1.9 2.5s1.6-.9 1.9-2.5"/><path d="M12 12v9.5"/><path d="M12 17c-1-1.9-2.8-2.9-5-2.7.6 2 2.5 3.1 5 2.7z"/><path d="M12 15c1-1.6 2.6-2.4 4.5-2.2-.5 1.8-2.2 2.7-4.5 2.2z"/>',
@@ -31,6 +33,7 @@
       <span class="dot" aria-hidden="true"></span>
       <span class="name"></span>
       <span class="agents" hidden>${svg('agents')}<span class="agents-n"></span></span>
+      <button type="button" class="close">${svg('close')}</button>
     </div>
     <div class="state"><span class="state-label"></span><span class="duration"></span></div>
     <p class="prompt" hidden></p>
@@ -81,7 +84,12 @@
     el.innerHTML = TEMPLATE;
     const focus = () => vscode.postMessage({ type: 'focus', id });
     el.addEventListener('click', focus);
+    q(el, '.close').addEventListener('click', (e) => {
+      e.stopPropagation(); // the card itself focuses the terminal
+      vscode.postMessage({ type: 'close', id });
+    });
     el.addEventListener('keydown', (e) => {
+      if (e.target !== el) return; // keys on the close button act on the button only
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         focus();
@@ -103,6 +111,10 @@
     show(agents, it.agents > 0);
     setText(q(el, '.agents-n'), String(it.agents));
     setAttr(agents, 'title', it.agentsTitle);
+
+    const close = q(el, '.close');
+    setAttr(close, 'title', it.closeTitle);
+    setAttr(close, 'aria-label', `${it.closeTitle}: ${it.name}`);
 
     const prompt = q(el, '.prompt');
     show(prompt, !!it.prompt);
@@ -160,9 +172,13 @@
     if (!same) for (const el of order) list.appendChild(el);
 
     show(empty, items.length === 0);
+    if (!items.length && !empty.firstChild) {
+      empty.innerHTML = `${svg('rose', 'rose', 24)}<p></p><button type="button" class="new">${svg('plus')}<span></span></button>`;
+      q(empty, '.new').addEventListener('click', () => vscode.postMessage({ type: 'new' }));
+    }
     if (!items.length) {
-      empty.innerHTML = `${svg('rose', 'rose', 24)}<p></p>`;
       setText(q(empty, 'p'), msg.empty || '');
+      setText(q(empty, '.new span'), msg.newLabel || '');
     }
   }
 

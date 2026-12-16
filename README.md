@@ -13,11 +13,34 @@ Each card shows:
 
 Sessions that need you show first. Click a card, or press Enter on it, to focus the terminal of that session. The card of the active terminal has a stronger border. The rose icon in the activity bar shows how many sessions wait for you. Colors come from the active theme.
 
+## Close a session
+
+Move the pointer on a card and click **×**. A dialog asks you to confirm, with two options:
+
+- **Close session**: stops the Claude Code process and the commands it started. The terminal stays open. The dialog shows the `claude --resume <id>` command to open the session again.
+- **Close session and terminal**: also closes the terminal.
+
+If the session works on a task, the dialog tells you that the task stops. If the process is already down, **×** closes the terminal.
+
+## Start a new agent session
+
+Click **+** in the view title, or run **Giardino Rosa: New agent session** from the Command Palette. Select the agent, then the folder. The session starts in a new terminal.
+
+The launcher shows only the agent CLIs that it finds on `PATH`: Claude Code (new session, or continue the last one), Gemini CLI, Codex CLI, Copilot CLI, Cursor Agent, OpenCode, Qwen Code, Aider, Amp and Goose. To add another CLI, use the `giardinoRosa.agents` setting:
+
+```json
+"giardinoRosa.agents": [
+  { "label": "Claude Code (Sonnet)", "command": "claude --model sonnet", "description": "Anthropic" }
+]
+```
+
+Only Claude Code sessions show as cards. The other agents run in their terminal, but the view cannot read their state.
+
 ## Install
 
 ```sh
 npx @vscode/vsce package
-code --install-extension giardino-rosa-0.2.0.vsix
+code --install-extension giardino-rosa-0.3.0.vsix
 ```
 
 ## Exact context percentage

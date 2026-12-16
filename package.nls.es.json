@@ -1,5 +1,10 @@
 {
   "description": "Una tarjeta por cada sesión de Claude Code de esta ventana: estado, última petición, paso en curso, contexto usado, modelo, rama y estado del proceso. Haz clic en una tarjeta para ir a su terminal.",
   "view.sessions": "Sesiones",
-  "command.refresh": "Actualizar sesiones"
+  "command.refresh": "Actualizar sesiones",
+  "command.newSession": "Nueva sesión de agente",
+  "config.agents": "Más CLI de agentes para el lanzador **Nueva sesión de agente**. El lanzador ya busca en el `PATH` Claude Code, Gemini CLI, Codex CLI, Copilot CLI, Cursor Agent, OpenCode, Qwen Code, Aider, Amp y Goose.",
+  "config.agents.label": "Nombre que se ve en el lanzador.",
+  "config.agents.command": "Línea de comandos que ejecuta la terminal nueva.",
+  "config.agents.description": "Texto junto al nombre, por ejemplo el fabricante."
 }

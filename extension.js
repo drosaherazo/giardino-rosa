@@ -23,6 +23,22 @@ const PROC_TABLE_TTL_MS = 30000; // re-read the process tree at most this often 
 const AGENT_ACTIVE_MS = 30000; // a subagent transcript written this recently counts as active
 const TEXT_MAX = 280; // longest request or reply text sent to the card
 
+// Agent CLIs the launcher knows. `bin` is looked up on PATH; only the ones found show.
+// More can be added with the giardinoRosa.agents setting.
+const KNOWN_AGENTS = [
+  { id: 'claude', label: 'Claude Code', vendor: 'Anthropic', bin: 'claude', command: 'claude' },
+  { id: 'claude-continue', label: 'Claude Code', vendor: 'Anthropic', bin: 'claude', command: 'claude --continue', variant: 'continue' },
+  { id: 'gemini', label: 'Gemini CLI', vendor: 'Google', bin: 'gemini', command: 'gemini' },
+  { id: 'codex', label: 'Codex CLI', vendor: 'OpenAI', bin: 'codex', command: 'codex' },
+  { id: 'copilot', label: 'Copilot CLI', vendor: 'GitHub', bin: 'copilot', command: 'copilot' },
+  { id: 'cursor-agent', label: 'Cursor Agent', vendor: 'Cursor', bin: 'cursor-agent', command: 'cursor-agent' },
+  { id: 'opencode', label: 'OpenCode', vendor: 'SST', bin: 'opencode', command: 'opencode' },
+  { id: 'qwen', label: 'Qwen Code', vendor: 'Alibaba', bin: 'qwen', command: 'qwen' },
+  { id: 'aider', label: 'Aider', vendor: 'Aider', bin: 'aider', command: 'aider' },
+  { id: 'amp', label: 'Amp', vendor: 'Sourcegraph', bin: 'amp', command: 'amp' },
+  { id: 'goose', label: 'Goose', vendor: 'Block', bin: 'goose', command: 'goose' },
+];
+
 // Order in the list: what needs you first.
 const RANK = { permission: 0, waiting: 1, working: 2, dead: 3 };
 
@@ -304,6 +320,151 @@ function readProcessTable() {
   });
 }
 
+// Full path of an executable on PATH, or undefined. Also looks in the usual per-user install folders,
+// because the extension host can have an older PATH than a new terminal.
+function findOnPath(bin) {
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  dirs.push(path.join(os.homedir(), '.local', 'bin'));
+  if (process.platform === 'win32' && process.env.APPDATA) dirs.push(path.join(process.env.APPDATA, 'npm'));
+  const exts =
+    process.platform === 'win32'
+      ? String(process.env.PATHEXT || '.EXE;.CMD;.BAT;.PS1').split(';').filter(Boolean).concat('.ps1')
+      : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const file = path.join(dir, bin + ext.toLowerCase());
+      try {
+        if (fs.statSync(file).isFile()) return file;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return undefined;
+}
+
+// Agents the launcher offers: the known CLIs found on PATH, then the ones from the setting.
+function availableAgents() {
+  const found = new Map();
+  const out = [];
+  for (const a of KNOWN_AGENTS) {
+    if (!found.has(a.bin)) found.set(a.bin, findOnPath(a.bin));
+    if (found.get(a.bin)) out.push({ ...a, path: found.get(a.bin) });
+  }
+  const custom = vscode.workspace.getConfiguration('giardinoRosa').get('agents') || [];
+  for (const c of custom) {
+    if (c && typeof c.command === 'string' && c.command.trim()) {
+      out.push({ id: `custom:${c.command}`, label: c.label || c.command, vendor: c.description || '', command: c.command });
+    }
+  }
+  return out;
+}
+
+// Ask which agent and which folder, then start the agent in a new terminal.
+async function newSession() {
+  const agents = availableAgents();
+  if (!agents.length) {
+    vscode.window.showInformationMessage(
+      vscode.l10n.t('No agent CLI was found on PATH. Install one, or add it with the giardinoRosa.agents setting.')
+    );
+    return;
+  }
+  const agent = await vscode.window.showQuickPick(
+    agents.map((a) => ({
+      label: a.variant === 'continue' ? vscode.l10n.t('{0}: continue the last session', a.label) : a.label,
+      description: a.vendor,
+      detail: a.command,
+      agent: a,
+    })),
+    { title: vscode.l10n.t('New agent session'), placeHolder: vscode.l10n.t('Which agent do you want to start?') }
+  );
+  if (!agent) return;
+
+  const other = { label: `$(folder-opened) ${vscode.l10n.t('Other folder…')}`, other: true };
+  const folders = (vscode.workspace.workspaceFolders || []).map((f) => ({
+    label: `$(root-folder) ${f.name}`,
+    description: f.uri.fsPath,
+    uri: f.uri,
+  }));
+  let cwd;
+  const pick = await vscode.window.showQuickPick(folders.concat(other), {
+    title: vscode.l10n.t('New agent session'),
+    placeHolder: vscode.l10n.t('In which folder?'),
+  });
+  if (!pick) return;
+  if (pick.other) {
+    const chosen = await vscode.window.showOpenDialog({
+      canSelectFolders: true,
+      canSelectFiles: false,
+      canSelectMany: false,
+      openLabel: vscode.l10n.t('Start here'),
+    });
+    if (!chosen || !chosen.length) return;
+    cwd = chosen[0];
+  } else cwd = pick.uri;
+
+  const terminal = vscode.window.createTerminal({
+    name: `${agent.agent.label} · ${path.basename(cwd.fsPath)}`,
+    cwd,
+    iconPath: new vscode.ThemeIcon('sparkle'),
+  });
+  terminal.show(false);
+  terminal.sendText(agent.agent.command, true);
+}
+
+// Ends the process and every child it started (tool commands, MCP servers).
+function killTree(pid) {
+  return new Promise((resolve) => {
+    if (process.platform === 'win32') {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10000 }, () => resolve());
+    } else {
+      try {
+        process.kill(pid, 'SIGTERM'); // Claude Code saves and exits on SIGTERM
+      } catch {
+        // already gone
+      }
+      resolve();
+    }
+  });
+}
+
+// Confirm, then close the session; optionally its terminal too.
+async function closeSession(model, id) {
+  const it = model.find(id);
+  if (!it) return;
+  const s = it.session;
+  const name = s.name || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
+
+  if (!it.alive) {
+    const closeTerminal = vscode.l10n.t('Close terminal');
+    const pick = await vscode.window.showWarningMessage(
+      vscode.l10n.t('The session "{0}" is not running. Close its terminal?', name),
+      { modal: true },
+      closeTerminal
+    );
+    if (pick === closeTerminal && it.terminal) it.terminal.dispose();
+    return;
+  }
+
+  const close = vscode.l10n.t('Close session');
+  const closeAll = vscode.l10n.t('Close session and terminal');
+  const resume = vscode.l10n.t('To open it again later: claude --resume {0}', s.sessionId);
+  const detail =
+    it.kind === 'working'
+      ? `${vscode.l10n.t('The session is working now. Closing it stops the current task.')}\n\n${resume}`
+      : resume;
+  const pick = await vscode.window.showWarningMessage(
+    vscode.l10n.t('Close the session "{0}"?', name),
+    { modal: true, detail },
+    close,
+    closeAll
+  );
+  if (!pick) return;
+  await killTree(s.pid);
+  if (pick === closeAll && it.terminal) it.terminal.dispose();
+  model.reload();
+}
+
 // The live sessions of this window and what is known about each.
 class SessionsModel {
   constructor() {
@@ -450,6 +611,7 @@ function cardOf(it) {
     s.version ? `Claude Code ${s.version}` : '',
     vscode.l10n.t('Click to focus its terminal'),
   ];
+  const closeTitle = it.alive ? vscode.l10n.t('Close session') : vscode.l10n.t('Close terminal');
 
   return {
     id: s.sessionId,
@@ -471,6 +633,7 @@ function cardOf(it) {
     age: s.startedAt ? formatAge(now - s.startedAt) : '',
     ageTitle: vscode.l10n.t('Running for'),
     active: vscode.window.activeTerminal === it.terminal,
+    closeTitle,
   };
 }
 
@@ -493,6 +656,8 @@ class SessionsView {
         const it = this.model.find(msg.id);
         if (it && it.terminal) it.terminal.show(false);
       }
+      if (msg.type === 'close') closeSession(this.model, msg.id);
+      if (msg.type === 'new') vscode.commands.executeCommand('giardinoRosa.newSession');
     });
     view.onDidChangeVisibility(() => this.post());
     view.onDidDispose(() => (this.view = undefined));
@@ -504,6 +669,7 @@ class SessionsView {
     this.view.webview.postMessage({
       type: 'sessions',
       empty: vscode.l10n.t('No Claude Code sessions are running in the terminals of this window.'),
+      newLabel: vscode.l10n.t('New session'),
       items: this.model.items.map(cardOf),
     });
   }
@@ -557,6 +723,7 @@ function activate(context) {
       model.procTableAt = 0;
       return model.reload();
     }),
+    vscode.commands.registerCommand('giardinoRosa.newSession', newSession),
     vscode.window.onDidOpenTerminal(scheduleReload),
     vscode.window.onDidCloseTerminal(scheduleReload),
     vscode.window.onDidChangeActiveTerminal(() => view.post())

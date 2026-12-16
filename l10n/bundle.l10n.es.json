@@ -12,5 +12,20 @@
   "not running": "no está en marcha",
   "Click to focus its terminal": "Haz clic para ir a su terminal",
   "No Claude Code sessions are running in the terminals of this window.": "No hay sesiones de Claude Code en las terminales de esta ventana.",
-  "{0} sessions waiting for you": "{0} sesiones te esperan"
+  "{0} sessions waiting for you": "{0} sesiones te esperan",
+  "Close session": "Cerrar sesión",
+  "Close terminal": "Cerrar terminal",
+  "Close session and terminal": "Cerrar sesión y terminal",
+  "Close the session \"{0}\"?": "¿Cerrar la sesión «{0}»?",
+  "The session \"{0}\" is not running. Close its terminal?": "La sesión «{0}» no está en marcha. ¿Cerrar su terminal?",
+  "The session is working now. Closing it stops the current task.": "La sesión está trabajando. Si la cierras, la tarea en curso se detiene.",
+  "To open it again later: claude --resume {0}": "Para abrirla otra vez más tarde: claude --resume {0}",
+  "New session": "Nueva sesión",
+  "New agent session": "Nueva sesión de agente",
+  "Which agent do you want to start?": "¿Qué agente quieres abrir?",
+  "{0}: continue the last session": "{0}: continuar la última sesión",
+  "In which folder?": "¿En qué carpeta?",
+  "Other folder…": "Otra carpeta…",
+  "Start here": "Abrir aquí",
+  "No agent CLI was found on PATH. Install one, or add it with the giardinoRosa.agents setting.": "No hay ninguna CLI de agente en el PATH. Instala una o añádela con el ajuste giardinoRosa.agents."
 }
