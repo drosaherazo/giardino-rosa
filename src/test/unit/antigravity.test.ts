@@ -739,3 +739,8 @@ test('a gone agy process keeps its last values on its Card: Process down, no tim
   const card = buildCard({ ...agySnapshot(base(), gone), alive: false, kind: 'dead', waits: undefined }, 2_000_000, (m) => m);
   assert.deepEqual([card.name, card.stateLabel, card.duration, card.prompt!.text], ['Login bug', 'Process down', '', 'Fix login']);
 });
+
+test('agySnapshot: a gone process shows no subagents', () => {
+  const s = agySnapshot(base(), agyRead({ conversationId: A, subagents: true, gone: true }));
+  assert.equal(s.subagents, 0);
+});

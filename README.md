@@ -131,7 +131,7 @@ The cards have a glass look: a translucent gradient with a light rim on the top 
 
 - `~/.claude/sessions/<pid>.json`: the live sessions, their state and their names.
 - `~/.claude/state/giardino-rosa/<session_id>.json`: the exact context percentage and the current model.
-- `~/.claude/projects/<project>/<session_id>.jsonl`: the transcript, for the last request, the current step, the topic, the recap, the model and the context estimate. The topic and the recap are written by Claude Code: the extension does not call a model.
+- `~/.claude/projects/<project>/<session_id>.jsonl`: the transcript, for the last request, the activity, the topic, the recap, the model and the context estimate. The topic and the recap are written by Claude Code: the extension does not call a model.
 - `~/.gemini/antigravity-cli/daemon/cli_<port>.json`: the running Antigravity CLI processes, with the local port and the token of each.
 - `~/.gemini/antigravity-cli/log/cli-<time>.log`: the log of each Antigravity CLI process, for its folder, its model and the conversation that it shows.
 - The local server of each Antigravity CLI process (`http://127.0.0.1:<port>`), read-only calls: `GetConversation` for the title, the last request and the state of that conversation; `GetCascadeTrajectorySteps` for the activity and the last reply (only the new steps at each read); `GetCascadeTrajectory` for the context estimate (only when the number of steps changes); `GetAllCascadeTrajectories` for the running subagents (at most every 5 seconds).
