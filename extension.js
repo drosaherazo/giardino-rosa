@@ -384,8 +384,17 @@ function availableAgents() {
   return out;
 }
 
-// Ask which agent and which folder, then start the agent in a new terminal.
-async function newSession() {
+// The agent of the giardinoRosa.defaultAgent setting: a known id (claude, codex…), or the
+// label or command of a custom agent. Undefined when the setting is empty or the agent is not found.
+function defaultAgent(agents) {
+  const want = String(vscode.workspace.getConfiguration('giardinoRosa').get('defaultAgent', '') || '').trim();
+  if (!want) return undefined;
+  return agents.find((a) => a.id === want || (a.id.startsWith('custom:') && (a.label === want || a.command === want)));
+}
+
+// Start an agent in a new terminal. Without ask, it uses the default agent and the only
+// workspace folder when there are, and asks only for what is missing. With ask, it always asks.
+async function newSession({ ask = false } = {}) {
   const agents = availableAgents();
   if (!agents.length) {
     vscode.window.showInformationMessage(
@@ -393,7 +402,8 @@ async function newSession() {
     );
     return;
   }
-  const agent = await vscode.window.showQuickPick(
+  const fast = ask ? undefined : defaultAgent(agents);
+  const agent = fast ? { agent: fast } : await vscode.window.showQuickPick(
     agents.map((a) => ({
       label: a.variant === 'continue' ? vscode.l10n.t('{0}: continue the last session', a.label) : a.label,
       description: a.vendor,
@@ -411,7 +421,7 @@ async function newSession() {
     uri: f.uri,
   }));
   let cwd;
-  const pick = await vscode.window.showQuickPick(folders.concat(other), {
+  const pick = !ask && folders.length === 1 ? folders[0] : await vscode.window.showQuickPick(folders.concat(other), {
     title: vscode.l10n.t('New agent session'),
     placeHolder: vscode.l10n.t('In which folder?'),
   });
@@ -431,9 +441,21 @@ async function newSession() {
     name: `${agent.agent.label} · ${path.basename(cwd.fsPath)}`,
     cwd,
     iconPath: new vscode.ThemeIcon('sparkle'),
+    location: terminalLocation(),
   });
   terminal.show(false);
   terminal.sendText(agent.agent.command, true);
+}
+
+// Where a new session's terminal opens. Setting giardinoRosa.sessionLocation:
+// "panel" (terminal panel), "split" (next to the active terminal), "editor" (editor area,
+// active group), "editorBeside" (editor area, beside the active editor).
+function terminalLocation() {
+  const where = vscode.workspace.getConfiguration('giardinoRosa').get('sessionLocation', 'panel');
+  if (where === 'editor') return { viewColumn: vscode.ViewColumn.Active };
+  if (where === 'editorBeside') return { viewColumn: vscode.ViewColumn.Beside };
+  if (where === 'split' && vscode.window.activeTerminal) return { parentTerminal: vscode.window.activeTerminal };
+  return vscode.TerminalLocation.Panel;
 }
 
 // Ends the process and every child it started (tool commands, MCP servers).
@@ -986,6 +1008,7 @@ function activate(context) {
       return model.reload();
     }),
     vscode.commands.registerCommand('giardinoRosa.newSession', () => newSession()),
+    vscode.commands.registerCommand('giardinoRosa.newSessionAsk', () => newSession({ ask: true })),
     vscode.window.onDidOpenTerminal(scheduleReload),
     vscode.window.onDidCloseTerminal(scheduleReload),
     vscode.window.onDidChangeActiveTerminal(() => view.post())
