@@ -2,4 +2,8 @@
 .gitignore
 *.vsix
 scripts/**
-test/**
+src/**
+out/test/**
+**/*.map
+tsconfig.json
+.vscode/**

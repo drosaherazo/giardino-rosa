@@ -20,9 +20,13 @@
     "codex",
     "launcher"
   ],
-  "main": "./extension.js",
+  "main": "./out/extension.js",
   "scripts": {
-    "test": "node --test"
+    "compile": "tsc -p . && tsc -p src/webview",
+    "typecheck": "tsc -p . --noEmit && tsc -p src/webview --noEmit",
+    "vscode:prepublish": "npm run compile",
+    "pretest": "npm run compile",
+    "test": "node --test \"out/test/**/*.test.js\""
   },
   "l10n": "./l10n",
   "activationEvents": [
@@ -351,5 +355,10 @@
         }
       }
     }
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/vscode": "~1.90.0",
+    "typescript": "^7.0.2"
   }
 }

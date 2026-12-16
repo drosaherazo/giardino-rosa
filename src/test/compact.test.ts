@@ -1,7 +1,6 @@
-'use strict';
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { compact } = require('../compact');
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { compact } from '../compact';
 
 test('Spanish Recap: openers, done, next step and the /config suffix go', () => {
   assert.equal(
