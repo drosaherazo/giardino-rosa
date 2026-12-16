@@ -1,7 +1,7 @@
 // Webview side of the sessions view: one card per session, updated in place every second.
 // The extension sends every text already localized; this file only draws.
 // Loaded as an ES module: module code is strict and has its own scope.
-import type { CardData, SessionsMessage, WebviewMessage } from '../protocol';
+import type { CardData, Kind, SessionsMessage, WebviewMessage } from '../protocol';
 
 declare function acquireVsCodeApi(): { postMessage(msg: WebviewMessage): void };
 
@@ -9,6 +9,16 @@ const vscode = acquireVsCodeApi();
 const list = document.getElementById('list')!;
 const empty = document.getElementById('empty')!;
 const cards = new Map<string, HTMLElement>(); // session id -> card element
+const kinds = new Map<string, Kind>(); // session id -> last kind drawn
+
+// Selection made here on click, ahead of the extension: the card lights up in the same frame.
+// It holds until a message shows that card active, or until PENDING_MS if the extension never does
+// (the terminal was gone). Until then, the ticks that still carry the old selection do not undo it.
+const PENDING_MS = 1500;
+let pending: { id: string; until: number } | undefined;
+
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const PRESSED = 0.985;
 
 type IconName = 'tool' | 'text' | 'agents' | 'model' | 'folder' | 'branch' | 'plus' | 'clock' | 'rose';
 
@@ -86,20 +96,64 @@ function build(id: string): HTMLElement {
   el.tabIndex = 0;
   el.setAttribute('role', 'button');
   el.innerHTML = TEMPLATE;
-  const focus = () => vscode.postMessage({ type: 'focus', id });
-  el.addEventListener('click', focus);
+  el.addEventListener('click', () => activate(id, false));
   // Right-click opens the native VS Code menu: VS Code reads data-vscode-context, set in update().
   el.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      focus();
+      if (!e.repeat) activate(id, true);
     }
+  });
+  // The pulse and the entrance run once: drop their class so that they can run again.
+  el.addEventListener('animationend', (e) => {
+    if (e.animationName === 'pulse-light') el.classList.remove('pulse');
+    if (e.animationName === 'enter') el.classList.remove('enter');
   });
   return el;
 }
 
-function update(el: HTMLElement, it: CardData): void {
-  setAttr(el, 'class', `card ${it.kind}${it.active ? ' active' : ''}`);
+// A click or Enter on a card: answer at once, then ask the extension to show the terminal.
+function activate(id: string, fromKeyboard: boolean): void {
+  const el = cards.get(id);
+  if (!el) return;
+  spring(el, fromKeyboard);
+  // A dead session has nowhere to go: the card answers the touch, but takes no light.
+  if (kinds.get(id) !== 'dead') {
+    if (el.classList.contains('active')) pulse(el);
+    else select(id);
+  }
+  vscode.postMessage({ type: 'focus', id });
+}
+
+function select(id: string): void {
+  pending = { id, until: Date.now() + PENDING_MS };
+  for (const [cid, el] of cards) el.classList.toggle('active', cid === id);
+}
+
+// The card is already selected: the light swells once to say "here it is".
+function pulse(el: HTMLElement): void {
+  el.classList.remove('pulse');
+  void el.offsetWidth; // restart the animation when it is still running
+  el.classList.add('pulse');
+}
+
+// Release: the card comes back from the press a touch past its size, then settles.
+// The mouse press itself is CSS (.card:active); a key has no press state, so it plays both halves.
+function spring(el: HTMLElement, fromKeyboard: boolean): void {
+  if (reducedMotion.matches) return;
+  const from = fromKeyboard ? 1 : parseFloat(getComputedStyle(el).scale) || PRESSED;
+  const frames: Keyframe[] = fromKeyboard
+    ? [{ scale: 1 }, { scale: PRESSED, offset: 0.3, easing: 'ease-in' }, { scale: 1.004, offset: 0.65 }, { scale: 1 }]
+    : [{ scale: from }, { scale: 1.004, offset: 0.45 }, { scale: 1 }];
+  el.animate(frames, { duration: fromKeyboard ? 420 : 380, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+}
+
+const KINDS: Kind[] = ['permission', 'waiting', 'working', 'dead'];
+
+// Toggled one by one, not rewritten: the transient classes (enter, pulse) must survive a redraw.
+function update(el: HTMLElement, it: CardData, active: boolean): void {
+  for (const k of KINDS) el.classList.toggle(k, k === it.kind);
+  el.classList.toggle('active', active);
   setAttr(el, 'title', it.title);
   setAttr(el, 'aria-label', `${it.name}. ${it.stateLabel} ${it.duration}`);
   setAttr(el, 'data-vscode-context', it.menu);
@@ -151,19 +205,24 @@ function update(el: HTMLElement, it: CardData): void {
 
 function render(msg: SessionsMessage): void {
   const items = msg.items || [];
+  if (pending && (Date.now() > pending.until || items.some((it) => it.id === pending!.id && it.active))) {
+    pending = undefined;
+  }
   const seen = new Set<string>();
   for (const it of items) {
     const isNew = !cards.has(it.id);
     if (isNew) cards.set(it.id, build(it.id));
     const el = cards.get(it.id)!;
-    update(el, it);
-    if (isNew) el.classList.add('enter'); // update() rewrites the class list; the next update drops it
+    update(el, it, pending ? it.id === pending.id : it.active);
+    kinds.set(it.id, it.kind);
+    if (isNew) el.classList.add('enter');
     seen.add(it.id);
   }
   for (const [id, el] of cards) {
     if (!seen.has(id)) {
       el.remove();
       cards.delete(id);
+      kinds.delete(id);
     }
   }
   // Move cards only when the order changed: moving a node drops its focus and hover.
