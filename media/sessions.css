@@ -17,6 +17,12 @@
   --glass-sheen: rgba(255, 255, 255, 0.07);
   --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), 0 8px 22px -10px rgba(0, 0, 0, 0.45);
   --glass-shadow-hover: 0 2px 4px rgba(0, 0, 0, 0.2), 0 14px 30px -12px rgba(0, 0, 0, 0.55);
+
+  /* Motion. One curve for every change of selection: fast out of the gate, long soft landing.
+     The new card lights up a little slower than the old one dims, so the new one leads. */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-select: 0.45s;
+  --t-deselect: 0.3s;
 }
 /* Light themes: a stronger rim and lighter shadows, or the glass reads as grey. */
 body.vscode-light {
@@ -74,15 +80,19 @@ body {
   cursor: pointer;
   overflow: hidden;
   outline: none;
-  transition: --halo 0.35s ease-in-out, border-color 0.3s, box-shadow 0.3s, transform 0.2s;
+  transition:
+    --halo var(--t-deselect) var(--ease-out), border-color var(--t-deselect) var(--ease-out),
+    box-shadow var(--t-deselect) var(--ease-out), transform 0.2s var(--ease-out), scale 0.2s var(--ease-out);
 }
 /* State light: a hairline that traces the card's own contour, like a light signature.
    It sits on the border and follows the rounded corners. On the left edge it is brightest
    at the top and fades out downwards; the top edge picks up the light only when the card is selected. */
 /* The light is drawn from registered properties so that its reach, brightness and glow
-   can be animated: a plain gradient cannot transition between two sizes. */
-@property --light-w { syntax: '<length-percentage>'; inherits: false; initial-value: 150px; }
-@property --light-h { syntax: '<length-percentage>'; inherits: false; initial-value: 120px; }
+   can be animated: a plain gradient cannot transition between two sizes.
+   Its reach is a <length>, never a percentage: halfway between px and %, the size is a mixed calc()
+   that radial-gradient refuses, the mask drops for the whole transition and the full border shows. */
+@property --light-w { syntax: '<length>'; inherits: false; initial-value: 150px; }
+@property --light-h { syntax: '<length>'; inherits: false; initial-value: 120px; }
 @property --light-core { syntax: '<percentage>'; inherits: false; initial-value: 15%; }
 @property --light-fade { syntax: '<percentage>'; inherits: false; initial-value: 100%; }
 @property --light-glow { syntax: '<percentage>'; inherits: false; initial-value: 45%; }
@@ -102,14 +112,19 @@ body {
   filter: drop-shadow(0 0 calc(4px + var(--light-bloom)) color-mix(in srgb, var(--accent) var(--light-glow), transparent));
   /* Not selected: a short, dim light that wraps the top left corner and fades out quickly. */
   --mask: radial-gradient(var(--light-w) var(--light-h) at 0 0, #000 var(--light-core), transparent var(--light-fade));
-  -webkit-mask: var(--mask);
-  mask: var(--mask);
+  /* A second, fixed layer fades the left edge out before the bottom corner, whatever the card's height:
+     otherwise, on a short card, the light turns the rounded corner and ends in a hook.
+     It never animates, so it can be a percentage. */
+  --mask-floor: linear-gradient(#000 45%, transparent 85%);
+  -webkit-mask: var(--mask), var(--mask-floor);
+  -webkit-mask-composite: source-in;
+  mask: var(--mask), var(--mask-floor);
+  mask-composite: intersect;
   opacity: 0.6;
   /* Going back to dim: quicker than lighting up, so the newly selected card leads. */
-  transition:
-    --light-w 0.35s ease-in-out, --light-h 0.35s ease-in-out, --light-core 0.35s ease-in-out,
-    --light-fade 0.35s ease-in-out, --light-glow 0.35s ease-in-out, opacity 0.35s ease-in-out,
-    border-color 0.3s;
+  transition-property: --light-w, --light-h, --light-core, --light-fade, --light-glow, opacity;
+  transition-duration: var(--t-deselect);
+  transition-timing-function: var(--ease-out);
 }
 /* Hover: the light wakes up and reaches a little further, a preview of the selection. */
 .card:hover::before {
@@ -120,17 +135,21 @@ body {
   transition-duration: 0.25s;
 }
 /* Selected: the same light, brighter and longer, running far along the top and left edges.
-   It grows from the corner over 0.6 s and blooms once as it arrives. */
+   It grows from the corner and blooms once as it arrives. */
 .card.active::before {
-  --light-w: 130%;
-  --light-h: 110%;
+  --light-w: 480px;
+  --light-h: 240px;
   --light-core: 25%;
   --light-fade: 70%;
   --light-glow: 65%;
   opacity: 1;
-  transition-duration: 0.6s;
-  transition-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
-  animation: bloom 0.9s ease-out;
+  transition-duration: var(--t-select);
+  animation: bloom 0.6s var(--ease-out);
+}
+/* Clicked again while selected: the light swells once more. Listed after bloom so that bloom,
+   already finished, does not start over when the pulse ends. */
+.card.active.pulse::before {
+  animation: bloom 0.6s var(--ease-out), pulse-light 0.4s var(--ease-out);
 }
 /* Sheen: a soft reflection on the top part of the glass. */
 .card::after {
@@ -152,19 +171,25 @@ body {
   border-color: var(--vscode-focusBorder);
   box-shadow: var(--rim), 0 0 0 1px var(--vscode-focusBorder), var(--glass-shadow);
 }
-/* Press: the card gives way a little under the click, before the selection arrives. */
+/* Press: the card gives way under the finger. Only the press is quick: the light keeps its own pace.
+   The release springs back from script (sessions.ts), which also lights the card in the same frame. */
 .card:active {
-  transform: translateY(0) scale(0.993);
-  transition-duration: 0.08s;
+  scale: 0.985;
+  transition:
+    --halo var(--t-select) var(--ease-out), border-color var(--t-select) var(--ease-out),
+    box-shadow var(--t-select) var(--ease-out), transform 0.2s var(--ease-out), scale 0.08s ease-out;
 }
-/* Selected: no coloured frame. The contour light, a warmer glass and a faint halo say it. */
+/* Selected: no coloured frame. The contour light, a warmer glass, a halo in the lit corner
+   and a soft glow around the card say it, strongly enough to find it at a glance among the others. */
 .card.active {
-  --glass-tint: color-mix(in srgb, var(--accent) 12%, transparent);
-  --halo: 9%;
-  border-color: color-mix(in srgb, var(--accent) 22%, var(--glass-edge));
-  box-shadow: var(--rim), 0 0 24px -10px color-mix(in srgb, var(--accent) 45%, transparent), var(--glass-shadow);
-  transition-duration: 0.6s, 0.6s, 0.6s, 0.2s;
-  transition-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --glass-tint: color-mix(in srgb, var(--accent) 20%, transparent);
+  --halo: 18%;
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--glass-edge));
+  box-shadow: var(--rim), 0 0 28px -8px color-mix(in srgb, var(--accent) 55%, transparent), var(--glass-shadow);
+  transition-duration: var(--t-select), var(--t-select), var(--t-select), 0.2s, 0.2s;
+}
+.card.active:active {
+  transition-duration: var(--t-select), var(--t-select), var(--t-select), 0.2s, 0.08s;
 }
 .card.enter {
   animation: enter 0.25s ease-out;
@@ -421,18 +446,29 @@ body {
 /* The light swells once as it reaches the selected card, then settles. */
 @keyframes bloom {
   0% { --light-bloom: 0px; }
-  40% { --light-bloom: 5px; }
+  35% { --light-bloom: 5px; }
   100% { --light-bloom: 0px; }
+}
+@keyframes pulse-light {
+  0% { --light-bloom: 0px; --light-glow: 65%; }
+  30% { --light-bloom: 4px; --light-glow: 85%; }
+  100% { --light-bloom: 0px; --light-glow: 65%; }
 }
 @keyframes enter {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
 }
+/* Reduced motion: nothing moves. The light still fades, quickly, because a hard switch reads as a glitch. */
 @media (prefers-reduced-motion: reduce) {
-  .card, .fill, .empty .new { transition: none; }
+  .fill, .empty .new { transition: none; }
   .card:hover, .empty .new:hover { transform: none; }
+  .card:active { scale: none; }
   .card.enter, .dot, .card::before { animation: none !important; }
-  .card::before, .card:hover::before, .card.active::before { transition: none; }
+  .card, .card:active, .card.active, .card.active:active,
+  .card::before, .card:hover::before, .card.active::before {
+    transition-duration: 0.15s;
+    transition-timing-function: ease-out;
+  }
 }
 
 /* No glass where it hurts legibility: flat surfaces when transparency is reduced,
