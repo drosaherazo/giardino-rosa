@@ -1,12 +1,17 @@
 // Antigravity CLI (`agy`) Sessions. No VS Code API here, so the unit tests can load it.
-// Data sources (all local; see docs/adr/0002):
+// Data sources (all local; see docs/adr/0002 and 0003):
 //   ~/.gemini/antigravity-cli/daemon/cli_<port>.json  one file per running agy process: pid, local port, CSRF token
 //   ~/.gemini/antigravity-cli/log/cli-<time>.log      one log per agy process: its pid, its folder, its model,
 //                                                     the conversation it shows
-//   http://127.0.0.1:<port>/product.v1.ConversationService/GetConversation
-//                                                     title, summary and run state of that conversation
+//   http://127.0.0.1:<port>/...                       read-only calls to the local server of each agy process:
+//     product.v1.ConversationService/GetConversation  automatic title, last request and run state
+//     ...LanguageServerService/GetCascadeTrajectorySteps   the steps of the conversation (Activity, last reply)
+//     ...LanguageServerService/GetCascadeTrajectory        the whole trajectory (context use)
+//     ...LanguageServerService/GetAllCascadeTrajectories   a summary of every conversation (running subagents)
 // The conversation store is shared by every agy process, so the API alone cannot say which conversation
 // runs in which terminal: the log of each process does.
+// The answer shapes of the LanguageServerService come from the protobuf descriptors in the agy 1.5.32 binary,
+// not from a live run. So every field may be missing, uint64 values may come as strings, enums come as names.
 import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
@@ -25,10 +30,47 @@ export interface AgyDaemon {
 /** What the API says about one conversation. */
 export interface AgyConversation {
   id: string;
+  /** The automatic title of the conversation (annotations.title): the Topic. */
   title?: string;
+  /** The last request that the person typed (state.summary). It is not a Topic. */
   summary?: string;
   running: boolean;
   updatedAt?: number;
+}
+
+/** One step of a conversation, as the reader keeps it. */
+export interface AgyStep {
+  /** The step type as agy names it, e.g. CORTEX_STEP_TYPE_RUN_COMMAND. */
+  type: string;
+  /** The step status as agy names it, e.g. CORTEX_STEP_STATUS_RUNNING. Empty when not given. */
+  status: string;
+  /** A short label from the type, e.g. "run command". */
+  title: string;
+  /** The tool summary, or a fallback from the type (command line, file name), or ''. */
+  detail: string;
+  /** True for a step that the person typed. */
+  userInput: boolean;
+  /** The reply text of a planner response step. */
+  text?: string;
+  /** True when the step waits for the person (WAITING status or a requested interaction). */
+  waiting: boolean;
+}
+
+/** The context use of a conversation, as estimated by agy. */
+export interface AgyContextUse {
+  tokens: number;
+  window: number;
+}
+
+/** The read-only calls to the local server of one agy process. Each gives undefined on any error. */
+export interface AgyApi {
+  conversation(d: AgyDaemon, id: string): Promise<AgyConversation | undefined>;
+  /** The steps from `offset`. An empty list when there is none. */
+  steps(d: AgyDaemon, id: string, offset: number): Promise<(AgyStep | undefined)[] | undefined>;
+  /** The last context use of the trajectory. Undefined also when the trajectory has none. */
+  trajectory(d: AgyDaemon, id: string): Promise<AgyContextUse | undefined>;
+  /** Conversation id -> true when subagents run in it. */
+  summaries(d: AgyDaemon): Promise<Map<string, boolean> | undefined>;
 }
 
 /** One agy process of the machine and what is known about it. */
@@ -40,12 +82,28 @@ export interface AgySession {
   /** The model the process uses, as agy names it, e.g. "Gemini 4 Hydrogen (High)". */
   model?: string;
   conversationId?: string;
-  /** The person's title of the conversation (annotations.title). */
+  /** The automatic title of the conversation (annotations.title): the Topic. */
   title?: string;
-  /** The summary that Antigravity writes of the conversation: the Topic. */
+  /** The last request that the person typed (state.summary of GetConversation). It is not a Topic. */
   summary?: string;
   status: 'busy' | 'idle';
   statusUpdatedAt: number;
+  /** True when the daemon file of the process is gone. The session keeps its last values until retain() drops it. */
+  gone: boolean;
+  /** True once a steps call succeeded for this conversation: tells "could not be read" from "no steps yet". */
+  stepsRead: boolean;
+  /** The number of steps of the conversation seen so far. */
+  stepCount?: number;
+  /** The newest step that is not a user input. type 'text' for a model reply, 'tool' for any other step. */
+  step?: { type: 'tool' | 'text'; title: string; detail: string };
+  /** The whole text of the last model reply. */
+  reply?: string;
+  /** The newest step, when it waits for the person (for a permission or an answer). Data only. */
+  waitingStep?: { title: string; detail: string };
+  /** The context use of the last model call, as estimated by agy. */
+  context?: AgyContextUse;
+  /** True when subagents run in the conversation, false when none; undefined when not known. */
+  subagents?: boolean;
 }
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -123,56 +181,209 @@ export function parseConversation(j: unknown): AgyConversation | undefined {
     state?: { summary?: unknown; runState?: unknown; updateTime?: unknown };
   };
   if (!c || typeof c.id !== 'string' || !c.id) return undefined;
-  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
   const state = c.state || {};
   const updated = typeof state.updateTime === 'string' ? Date.parse(state.updateTime) : NaN;
   return {
     id: c.id,
-    title: text(c.annotations && c.annotations.title),
-    summary: text(state.summary),
+    title: textOf(c.annotations && c.annotations.title),
+    summary: textOf(state.summary),
     // RUN_STATE_RUNNING and RUN_STATE_CANCELLING: the agent still works. RUN_STATE_IDLE: it waits for the person.
     running: /RUNNING|CANCELLING/.test(String(state.runState || '')),
     updatedAt: Number.isFinite(updated) ? updated : undefined,
   };
 }
 
-// Asks the local server of one agy process about a conversation. Undefined on any error.
-export function getConversation(daemon: AgyDaemon, id: string, timeoutMs = 2000): Promise<AgyConversation | undefined> {
+// Text of a value, trimmed, or undefined when it is not a string with text.
+const textOf = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+// A number from a JSON value: uint64 values can come as strings. Undefined when it is not a number.
+function numberOf(v: unknown): number | undefined {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : undefined;
+}
+
+// An object field of a JSON value, or an empty object.
+function objOf(v: unknown, key: string): Record<string, unknown> {
+  const o = v && typeof v === 'object' ? (v as Record<string, unknown>)[key] : undefined;
+  return o && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, unknown>) : {};
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+// The last part of a path or a file URI, e.g. file:///c%3A/x/a.ts -> a.ts.
+function baseName(uri: string): string {
+  let p = uri;
+  try {
+    p = decodeURIComponent(uri);
+  } catch {
+    // keep it as it is
+  }
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : '';
+}
+
+// Sends one read-only call (Connect protocol, JSON) to the local server of an agy process.
+// Gives the parsed answer, or undefined on any error: status not 200, bad JSON, timeout, no server.
+export function rpc(daemon: AgyDaemon, urlPath: string, body: unknown, timeoutMs = 2000): Promise<unknown> {
   return new Promise((resolve) => {
-    const body = JSON.stringify({ conversationId: id });
-    const req = http.request(
-      {
-        host: '127.0.0.1',
-        port: daemon.httpPort,
-        method: 'POST',
-        path: '/product.v1.ConversationService/GetConversation',
-        timeout: timeoutMs,
-        headers: {
-          'Content-Type': 'application/json',
-          'Connect-Protocol-Version': '1',
-          'x-antigravity-csrf-token': daemon.csrfToken,
-          'Content-Length': Buffer.byteLength(body),
-        },
-      },
-      (res) => {
-        let data = '';
-        res.setEncoding('utf8');
-        res.on('data', (d: string) => (data += d));
-        res.on('end', () => {
-          if (res.statusCode !== 200) return resolve(undefined);
-          try {
-            resolve(parseConversation(JSON.parse(data)));
-          } catch {
-            resolve(undefined);
-          }
-        });
+    let done = false;
+    const finish = (v: unknown) => {
+      if (!done) {
+        done = true;
+        resolve(v);
       }
-    );
-    req.on('timeout', () => req.destroy());
-    req.on('error', () => resolve(undefined));
-    req.end(body);
+    };
+    try {
+      const data = JSON.stringify(body);
+      const req = http.request(
+        {
+          host: '127.0.0.1', // the CSRF token never leaves the machine
+          port: daemon.httpPort,
+          method: 'POST',
+          path: urlPath,
+          timeout: timeoutMs,
+          headers: {
+            'Content-Type': 'application/json',
+            'Connect-Protocol-Version': '1',
+            'x-antigravity-csrf-token': daemon.csrfToken,
+            'Content-Length': Buffer.byteLength(data),
+          },
+        },
+        (res) => {
+          let text = '';
+          res.setEncoding('utf8');
+          res.on('data', (d: string) => (text += d));
+          res.on('error', () => finish(undefined));
+          res.on('aborted', () => finish(undefined));
+          res.on('end', () => {
+            if (res.statusCode !== 200) return finish(undefined);
+            try {
+              finish(JSON.parse(text));
+            } catch {
+              finish(undefined);
+            }
+          });
+        }
+      );
+      req.on('timeout', () => req.destroy());
+      req.on('error', () => finish(undefined));
+      req.end(data);
+    } catch {
+      finish(undefined);
+    }
   });
 }
+
+const LANGUAGE_SERVER = '/exa.language_server_pb.LanguageServerService';
+
+// Asks the local server of one agy process about a conversation. Undefined on any error.
+export async function getConversation(
+  daemon: AgyDaemon,
+  id: string,
+  timeoutMs = 2000
+): Promise<AgyConversation | undefined> {
+  const j = await rpc(daemon, '/product.v1.ConversationService/GetConversation', { conversationId: id }, timeoutMs);
+  return j === undefined ? undefined : parseConversation(j);
+}
+
+// A short label from a step type: CORTEX_STEP_TYPE_RUN_COMMAND -> "run command".
+export function stepTitle(type: string): string {
+  return type.replace(/^CORTEX_STEP_TYPE_/, '').toLowerCase().replace(/_/g, ' ').trim();
+}
+
+// One step of a GetCascadeTrajectorySteps answer. Undefined when it has no known shape (no type).
+export function stepOf(raw: unknown): AgyStep | undefined {
+  if (!isObj(raw)) return undefined;
+  const type = textOf(raw.type);
+  if (!type || type === 'CORTEX_STEP_TYPE_UNSPECIFIED') return undefined;
+  const status = textOf(raw.status) || '';
+  const meta = objOf(raw, 'metadata');
+  const planner = objOf(raw, 'plannerResponse');
+  const command = objOf(raw, 'runCommand');
+  const file = textOf(objOf(raw, 'viewFile').absolutePathUri);
+  const userInput = type === 'CORTEX_STEP_TYPE_USER_INPUT' || isObj(raw.userInput);
+  const text = textOf(planner.modifiedResponse) || textOf(planner.response);
+  const detail =
+    textOf(meta.toolSummary) ||
+    textOf(command.commandLine) ||
+    textOf(command.proposedCommandLine) ||
+    (file && baseName(file)) ||
+    '';
+  return {
+    type,
+    status,
+    title: stepTitle(type),
+    detail,
+    userInput,
+    text,
+    waiting: /WAITING/.test(status) || isObj(raw.requestedInteraction),
+  };
+}
+
+// A GetCascadeTrajectorySteps answer -> its steps, one entry per step (undefined for an unknown shape),
+// so the count stays right. Connect leaves out an empty list: {} gives []. Undefined when it is not an answer.
+export function parseSteps(j: unknown): (AgyStep | undefined)[] | undefined {
+  if (!isObj(j)) return undefined;
+  if (j.steps === undefined) return [];
+  if (!Array.isArray(j.steps)) return undefined;
+  return j.steps.map(stepOf);
+}
+
+// A GetCascadeTrajectory answer -> the context use of the last generator metadata that has both numbers.
+export function parseContextUse(j: unknown): AgyContextUse | undefined {
+  const list = objOf(j, 'trajectory').generatorMetadata;
+  if (!Array.isArray(list)) return undefined;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const w = objOf(objOf(objOf(list[i], 'chatModel'), 'chatStartMetadata'), 'contextWindowMetadata');
+    const tokens = numberOf(w.estimatedTokensUsed);
+    const window = numberOf(w.maxContextTokens);
+    if (tokens !== undefined && tokens >= 0 && window !== undefined && window > 0) return { tokens, window };
+  }
+  return undefined;
+}
+
+// A GetAllCascadeTrajectories answer -> conversation id -> true when subagents run in it.
+// Connect leaves out an empty map: {} gives an empty map. Undefined when it is not an answer.
+export function parseRunningSubagents(j: unknown): Map<string, boolean> | undefined {
+  if (!isObj(j)) return undefined;
+  const out = new Map<string, boolean>();
+  const all = j.trajectorySummaries;
+  if (all === undefined) return out;
+  if (!isObj(all)) return undefined;
+  for (const [id, summary] of Object.entries(all)) {
+    if (isObj(summary)) out.set(id, summary.hasRunningSubagents === true);
+  }
+  return out;
+}
+
+// The steps of a conversation from `offset`. Undefined on any error.
+export async function getSteps(daemon: AgyDaemon, id: string, offset: number, timeoutMs = 2000) {
+  const j = await rpc(daemon, `${LANGUAGE_SERVER}/GetCascadeTrajectorySteps`, { cascadeId: id, stepOffset: offset }, timeoutMs);
+  return j === undefined ? undefined : parseSteps(j);
+}
+
+// The context use of a conversation. Undefined on any error, or when the trajectory has none.
+export async function getContextUse(daemon: AgyDaemon, id: string, timeoutMs = 2000) {
+  const j = await rpc(daemon, `${LANGUAGE_SERVER}/GetCascadeTrajectory`, { cascadeId: id }, timeoutMs);
+  return j === undefined ? undefined : parseContextUse(j);
+}
+
+// Conversation id -> true when subagents run in it, for every conversation of the store. Undefined on any error.
+export async function getRunningSubagents(daemon: AgyDaemon, timeoutMs = 2000) {
+  const j = await rpc(daemon, `${LANGUAGE_SERVER}/GetAllCascadeTrajectories`, { excludeSubtrajectories: true }, timeoutMs);
+  return j === undefined ? undefined : parseRunningSubagents(j);
+}
+
+/** The real calls, to the local server of each agy process. */
+export const AGY_API: AgyApi = {
+  conversation: (d, id) => getConversation(d, id),
+  steps: (d, id, offset) => getSteps(d, id, offset),
+  trajectory: (d, id) => getContextUse(d, id),
+  summaries: (d) => getRunningSubagents(d),
+};
+
+/** GetAllCascadeTrajectories returns every conversation: ask it at most this often per agy process. */
+export const SUMMARIES_EVERY_MS = 5000;
 
 /** What one log file says, kept between reads. */
 interface LogEntry {
@@ -185,7 +396,21 @@ interface LogEntry {
   model?: string;
 }
 
-type Fetch = (daemon: AgyDaemon, id: string) => Promise<AgyConversation | undefined>;
+/** What the steps and the other calls said about the conversation of one process, kept between refreshes. */
+interface Track {
+  conversationId?: string;
+  read: boolean;
+  count: number;
+  step?: AgySession['step'];
+  reply?: string;
+  waitingStep?: AgySession['waitingStep'];
+  /** The step count at the last trajectory call. */
+  contextAt?: number;
+  context?: AgyContextUse;
+  subagents?: boolean;
+  /** The time of the last GetAllCascadeTrajectories call of this process. */
+  summariesAt?: number;
+}
 
 // The agy processes of the machine and their conversations. refresh() reads the files and asks the
 // local servers; list() returns the last result at once, so the cards can redraw every second
@@ -193,21 +418,37 @@ type Fetch = (daemon: AgyDaemon, id: string) => Promise<AgyConversation | undefi
 export class AgySessions {
   private readonly logs = new Map<string, LogEntry>(); // log file name -> what it says
   private readonly sessions = new Map<number, AgySession>(); // pid -> session
+  private readonly tracks = new Map<number, Track>(); // pid -> steps and other values
+  private readonly api: AgyApi;
   private daemons: AgyDaemon[] = [];
   private refreshing: Promise<void> | undefined;
 
   constructor(
     private readonly dir = AGY_DIR,
-    private readonly fetch: Fetch = getConversation,
+    api: Partial<AgyApi> = {},
     private readonly now: () => number = Date.now
-  ) {}
+  ) {
+    this.api = { ...AGY_API, ...api };
+  }
 
+  /** Every session, also the gone ones that retain() has not dropped. */
   list(): AgySession[] {
     return [...this.sessions.values()];
   }
 
   get(pid: number): AgySession | undefined {
     return this.sessions.get(pid);
+  }
+
+  /** Drops the gone sessions whose pid is not in `pids` (the pids that still have a Card). */
+  retain(pids: Iterable<number>): void {
+    const keep = new Set(pids);
+    for (const [pid, s] of this.sessions) {
+      if (s.gone && !keep.has(pid)) {
+        this.sessions.delete(pid);
+        this.tracks.delete(pid);
+      }
+    }
   }
 
   /** The folders to watch for new and ended agy processes. */
@@ -217,7 +458,9 @@ export class AgySessions {
 
   refresh(): Promise<void> {
     if (this.refreshing) return this.refreshing;
-    this.refreshing = this._refresh().finally(() => (this.refreshing = undefined));
+    this.refreshing = this._refresh()
+      .catch(() => undefined)
+      .finally(() => (this.refreshing = undefined));
     return this.refreshing;
   }
 
@@ -225,15 +468,19 @@ export class AgySessions {
     this.daemons = readDaemons(path.join(this.dir, 'daemon'));
     const pids = new Set(this.daemons.map((d) => d.pid));
     const byPid = this._readLogs(pids);
-    for (const pid of this.sessions.keys()) if (!pids.has(pid)) this.sessions.delete(pid);
-    await Promise.all(this.daemons.map((d) => this._update(d, byPid.get(d.pid))));
+    // A process whose daemon file is gone keeps its last values, and its server is not asked again.
+    for (const [pid, s] of this.sessions) if (!pids.has(pid) && !s.gone) this.sessions.set(pid, { ...s, gone: true });
+    await Promise.all(this.daemons.map((d) => this._update(d, byPid.get(d.pid)).catch(() => undefined)));
   }
 
   private async _update(d: AgyDaemon, log: LogEntry | undefined): Promise<void> {
     const now = this.now();
     const prev = this.sessions.get(d.pid);
     const conversationId = log && log.conversationId;
-    const conv = conversationId ? await this.fetch(d, conversationId) : undefined;
+    const [conv, track] = await Promise.all([
+      conversationId ? this.api.conversation(d, conversationId) : Promise.resolve(undefined),
+      this._track(d, conversationId),
+    ]);
     // A failed call keeps what the card showed, unless the conversation changed.
     const keep = !conv && prev && prev.conversationId === conversationId ? prev : undefined;
     const status: AgySession['status'] = conv ? (conv.running ? 'busy' : 'idle') : keep ? keep.status : 'idle';
@@ -252,7 +499,64 @@ export class AgySessions {
       summary: conv ? conv.summary : keep && keep.summary,
       status,
       statusUpdatedAt: since,
+      gone: false,
+      stepsRead: track.read,
+      stepCount: track.read ? track.count : undefined,
+      step: track.step,
+      reply: track.reply,
+      waitingStep: track.waitingStep,
+      context: track.context,
+      subagents: track.subagents,
     });
+  }
+
+  // Reads the new steps of the conversation of one process, then the context use when the step count
+  // changed, and the subagents flag at most every SUMMARIES_EVERY_MS. A failed call keeps the last values.
+  private async _track(d: AgyDaemon, conversationId: string | undefined): Promise<Track> {
+    let t = this.tracks.get(d.pid);
+    if (!t || t.conversationId !== conversationId) {
+      // A new conversation in the same process starts from 0, without the values of the old one.
+      t = { conversationId, read: false, count: 0, summariesAt: t && t.summariesAt };
+      this.tracks.set(d.pid, t);
+    }
+    if (!conversationId) return t;
+    const [, running] = await Promise.all([this._readSteps(d, t, conversationId), this._readSubagents(d, t)]);
+    if (running) {
+      const v = running.get(conversationId);
+      if (v !== undefined) t.subagents = v;
+    }
+    if (t.read && t.count > 0 && t.contextAt !== t.count) {
+      t.contextAt = t.count; // a failed call is not asked again before the next step
+      const context = await this.api.trajectory(d, conversationId);
+      if (context) t.context = context;
+    }
+    return t;
+  }
+
+  private async _readSteps(d: AgyDaemon, t: Track, conversationId: string): Promise<void> {
+    // Ask again from the newest step seen: it may still run, or its text may still grow.
+    const offset = Math.max(0, t.count - 1);
+    const steps = await this.api.steps(d, conversationId, offset);
+    if (!steps || this.tracks.get(d.pid) !== t) return;
+    t.read = true;
+    t.count = Math.max(t.count, offset + steps.length);
+    for (const s of steps) {
+      if (!s || s.userInput) continue;
+      if (s.text !== undefined) t.reply = s.text;
+      const reply = s.text !== undefined || s.type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE';
+      t.step = reply ? { type: 'text', title: s.title, detail: s.text || '' } : { type: 'tool', title: s.title, detail: s.detail };
+    }
+    if (steps.length) {
+      const newest = steps[steps.length - 1];
+      t.waitingStep = newest && newest.waiting ? { title: newest.title, detail: newest.detail } : undefined;
+    }
+  }
+
+  private async _readSubagents(d: AgyDaemon, t: Track): Promise<Map<string, boolean> | undefined> {
+    const now = this.now();
+    if (t.summariesAt !== undefined && now - t.summariesAt < SUMMARIES_EVERY_MS) return undefined;
+    t.summariesAt = now;
+    return this.api.summaries(d);
   }
 
   // Reads the start of every new log once (for its pid), then only the new bytes of the logs of running
