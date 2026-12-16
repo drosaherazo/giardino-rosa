@@ -2,29 +2,46 @@
 
 A VS Code sidebar view that shows one card for each agent session that runs in a terminal of the current window. It knows two services: **Claude Code** and the **Antigravity CLI** (`agy`). Sessions of both services show in the same list. The logo of the service is next to the name of each card; hover it to see the name of the service.
 
-Each card of a Claude Code session shows:
+Every card has the same components, in the same place, for every service. So you can compare the sessions of two services side by side.
 
+## Card components
+
+**Required components** are always on the card:
+
+- **Topic**: the short title that the service gives the session (the `ai-title` of Claude Code, the automatic conversation title of Antigravity). It is the name of the card, unless you named the session with `/rename`. If there is no topic yet, the name is the folder.
 - **State and time in that state** (seconds only during the first minute, then minutes): working, waiting for you, needs permission, stalled, or process down. A colored bar and dot mark the state. A session that waits for your reply or for a permission for 10 minutes or more is **stalled**: its card gets its own color and dims, so you see that it has waited there for a while. The `giardinoRosa.stalledAfterMinutes` setting changes the minutes; `0` turns it off.
-- **Recap**: when the session waits for you and Claude Code wrote a recap after your last request, the card shows only that recap: the goal, the state and the next step. Claude Code writes a recap when you come back after some time away (turn recaps on or off in `/config`).
 - **Last request**: one line with the last message you wrote to the session.
-- **Current step**: when the session works, the tool it runs and its target. When it waits for you, the end of its last reply. When it needs permission, the tool that asks.
+- **Activity**: when the session works, the step in progress and its target. When it waits for you, the end of its last reply. When it needs permission, the tool that asks.
+- **Context used**: a bar with the percentage of the context window that the session uses. The bar turns yellow at 50% and red at 80%. An estimate has a `~` prefix.
+- **Model, folder, git branch and process age.** The branch comes from git in the session folder, for every service.
+- **Service logo**: hover it to see the name of the service.
+
+When a component has no value, the card does not hide it: it shows the icon dimmed, with "—", and the tooltip tells why: the service does not give it, the session has no request or reply yet, or the folder is not a git repository. A screen reader reads it as "not available" with the reason. A session whose process is down keeps its last values; only the time in its state is empty.
+
+**Conditional components** show only when they have something to show:
+
+- **Active subagents**: the number of subagents that run. When the service tells only that subagents run, the icon shows without a number.
+- **Recap**: when the session waits for you and the service wrote a recap after your last request, the card shows only that recap (the goal, the state and the next step), in the place of the last request and the activity. Claude Code writes a recap when you come back after some time away (turn recaps on or off in `/config`).
 
 The card shows the recap, the request and the reply as compact text: it removes articles, fillers and courtesy phrases, and writes ✓ for "done" and → for "next step", in Spanish and in English. Paths, identifiers, numbers and code stay as they are. Hover the text to see the original.
 
-The name of a card is the session name (`/rename`). If the session has no name, it is the topic that Claude Code gives the session. If there is no topic, it is the folder.
-- **Context used**: a bar with the percentage of the context window that the session uses. The bar turns yellow at 50% and red at 80%.
-- **Active subagents**: the number of subagents that wrote to their transcript in the last 30 seconds.
-- **Model, folder, git branch and session age.**
+## Supported services
 
-## Antigravity sessions
+A service is **fully supported** only when it gives every Required component. A service that misses one still has cards, with that component unavailable. A new service must give this checklist: Topic, state and time in it (with "needs permission" told apart from "waiting for you"), last request, activity, context used, model, folder, branch, process age, and its logo; and, if it has them, its active subagents and a recap.
 
-A card of an Antigravity CLI session shows less, because `agy` keeps less in readable files:
+| Component | Claude Code | Antigravity CLI |
+| --- | --- | --- |
+| Topic | `ai-title` of the transcript | automatic conversation title |
+| State and time | yes | yes, but a session that waits for a permission shows as **waiting for you**: Antigravity does not tell the two apart (the state tooltip says so) |
+| Last request | transcript | the conversation summary, which is the last request |
+| Activity | transcript | the steps of the conversation (local API) |
+| Context used | exact with the status line snippet, else an estimate | an estimate (local API) |
+| Model | status line snippet or transcript | the `agy` log |
+| Folder, branch, process age | process and git | process and git |
+| Active subagents | a count | the icon without a number |
+| Recap | yes | no (Antigravity does not write one) |
 
-- **State and time in that state**: working, waiting for you, stalled, or process down. Antigravity tells only if the agent works or not: a session that waits for a permission shows as **waiting for you**.
-- **Name**: the title of the conversation. If it has no title, the summary that Antigravity writes of the conversation. If there is no conversation yet, the folder.
-- **Model, folder and session age.** The model is the name that `agy` gives it, for example `Gemini 4 Hydrogen (High)`, and it follows a change of model in the session.
-
-There is no last request, current step, branch or context percentage. See [docs/adr/0002](docs/adr/0002-antigravity-sessions-from-daemon-files-logs-and-local-api.md).
+**Claude Code** is fully supported. **Antigravity CLI** is not yet: it does not tell "needs permission" from "waiting for you". See [docs/adr/0002](docs/adr/0002-antigravity-sessions-from-daemon-files-logs-and-local-api.md) and [docs/adr/0003](docs/adr/0003-every-card-has-the-same-components-whatever-the-service.md).
 
 ## Order and focus
 
@@ -84,7 +101,9 @@ code --install-extension giardino-rosa-0.5.0.vsix
 
 The source is TypeScript, in `src/`; the build goes to `out/`.
 
-- `src/extension.ts`: the extension host side (Node).
+- `src/extension.ts`: the extension host side (Node). It gathers a Session snapshot for each session and posts the cards.
+- `src/card.ts`: turns a Session snapshot into the card and into the Copy context Markdown: every rule of the card components. No VS Code API.
+- `src/git.ts`: the branch of a session folder, from git. No VS Code API.
 - `src/antigravity.ts`: the Antigravity CLI sessions: daemon files, logs and the local API. No VS Code API.
 - `src/webview/sessions.ts`: the script of the sessions view (browser), with its own `tsconfig.json`.
 - `src/protocol.d.ts`: the messages between the two sides. Types only.
@@ -112,10 +131,11 @@ The cards have a glass look: a translucent gradient with a light rim on the top 
 
 - `~/.claude/sessions/<pid>.json`: the live sessions, their state and their names.
 - `~/.claude/state/giardino-rosa/<session_id>.json`: the exact context percentage and the current model.
-- `~/.claude/projects/<project>/<session_id>.jsonl`: the transcript, for the last request, the current step, the topic, the recap, the model, the branch and the context estimate. The topic and the recap are written by Claude Code: the extension does not call a model.
+- `~/.claude/projects/<project>/<session_id>.jsonl`: the transcript, for the last request, the current step, the topic, the recap, the model and the context estimate. The topic and the recap are written by Claude Code: the extension does not call a model.
 - `~/.gemini/antigravity-cli/daemon/cli_<port>.json`: the running Antigravity CLI processes, with the local port and the token of each.
 - `~/.gemini/antigravity-cli/log/cli-<time>.log`: the log of each Antigravity CLI process, for its folder, its model and the conversation that it shows.
-- The local server of each Antigravity CLI process (`http://127.0.0.1:<port>`, `GetConversation`): the title, the summary and the state of that conversation.
+- The local server of each Antigravity CLI process (`http://127.0.0.1:<port>`), read-only calls: `GetConversation` for the title, the last request and the state of that conversation; `GetCascadeTrajectorySteps` for the activity and the last reply (only the new steps at each read); `GetCascadeTrajectory` for the context estimate (only when the number of steps changes); `GetAllCascadeTrajectories` for the running subagents (at most every 5 seconds).
+- The `HEAD` file of the git repository of each session folder, for the branch.
 - The process tree, to find the terminal of each session.
 
 The extension does not send data to any network service. The calls to Antigravity go to `127.0.0.1` only.
@@ -126,7 +146,7 @@ The extension does not send data to any network service. The calls to Antigravit
 - The rose icon shows its count after you open the view once in the window. VS Code creates the view only then.
 - Notifications show inside VS Code only. If the window is minimized or behind other windows, you see them when you come back.
 - The session registry and transcript formats are internal to Claude Code. A new version of Claude Code can change it.
-- The daemon files, the log lines and the local API of the Antigravity CLI are internal too. A new version of `agy` can change them; then the card shows only the folder and "waiting for you".
+- The daemon files, the log lines and the local API of the Antigravity CLI are internal too. A new version of `agy` can change them; then the components that the extension cannot read show as unavailable.
 - Antigravity sessions in print mode (`agy -p`) and in the Antigravity app or IDE do not show.
 
 ## License

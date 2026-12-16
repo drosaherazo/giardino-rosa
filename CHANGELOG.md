@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Every card has the same components, whatever the service** (ADR 0003): topic, state and time, last request, activity, context used, model, folder, branch, process age and service logo. A component without a value is no longer hidden: it shows dimmed, with "—", and the tooltip tells why (for example "Antigravity does not give this", "Not a git repository", "No request yet"). Screen readers read it as "not available".
+- Antigravity cards now show the last request, the activity (the step in progress, or the end of the last reply), the context used (an estimate), and an indicator without a number when subagents run. Their topic is the automatic conversation title.
+- The branch comes from git in the session folder, for every service, not from the Claude Code transcript.
+- A session whose process is down keeps its last values. An Antigravity card now stays, as "process down", when `agy` exits.
+- **Copy compact context** lists the same components in the same order for every service; an unavailable value is "— (reason)".
+- The README defines a **supported service**: one that gives every required component. Claude Code is fully supported; Antigravity is not yet, because it does not tell "needs permission" from "waiting for you".
 - **Antigravity CLI** sessions (`agy`) show as cards, next to the Claude Code ones. A card shows the state (working, waiting for you, stalled, process down), the conversation title or the summary that Antigravity writes, the model, the folder and the age. The logo of the service (Claude Code or Antigravity) is next to the name of each card.
 - The card menu of an Antigravity session copies its conversation ID and its resume command (`agy --conversation <id>`), and resumes it when the process is down. **Open transcript** and **Send /compact** are for Claude Code only.
 - The launcher finds the Antigravity CLI on `PATH`: new session, or continue the last one (`antigravity` and `antigravity-continue` for `giardinoRosa.defaultAgent`).
