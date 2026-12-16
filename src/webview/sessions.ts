@@ -1,7 +1,7 @@
 // Webview side of the sessions view: one card per session, updated in place every second.
 // The extension sends every text already localized; this file only draws.
 // Loaded as an ES module: module code is strict and has its own scope.
-import type { CardData, CardField, Kind, SessionsMessage, WebviewMessage } from '../protocol';
+import type { CardData, ComponentView, Kind, SessionsMessage, WebviewMessage } from '../protocol';
 
 declare function acquireVsCodeApi(): { postMessage(msg: WebviewMessage): void };
 
@@ -87,7 +87,7 @@ function show(el: HTMLElement, on: boolean): void {
 
 // A Required component: always shown. An Unavailable one is dimmed, with "—" and the reason in its tooltip;
 // screen readers read its aria text ("not available" and the reason), not the "—".
-function component(el: HTMLElement, f: CardField): void {
+function component(el: HTMLElement, f: ComponentView): void {
   el.classList.toggle('na', f.unavailable);
   setText(q(el, '.v'), f.text);
   setAttr(el, 'title', f.title);
@@ -163,7 +163,9 @@ function update(el: HTMLElement, it: CardData, active: boolean): void {
   el.classList.toggle('active', active);
   setAttr(el, 'title', it.title);
   setAttr(q(el, '.state'), 'title', it.stateTitle);
-  setAttr(el, 'aria-label', `${it.name}. ${it.serviceLabel}. ${it.stateLabel} ${it.duration}`);
+  // An unavailable Topic is announced with its reason: the name then shows the folder, not the Topic.
+  const topicAria = it.topic.unavailable ? ` ${it.topic.aria}.` : '';
+  setAttr(el, 'aria-label', `${it.name}.${topicAria} ${it.serviceLabel}. ${it.stateLabel} ${it.duration}`);
   setAttr(el, 'data-vscode-context', it.menu);
 
   // The logo says the service; its name is in the tooltip and in the label for screen readers.

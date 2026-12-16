@@ -656,6 +656,6 @@ export function agySnapshot(base: SessionSnapshot, a: AgySession | undefined): S
       ? have({ pct: (a.context.tokens / a.context.window) * 100, exact: false, window: a.context.window })
       : missing(a.stepsRead ? 'no-reply' : none),
     model: availOf(a.model, 'unreadable'),
-    subagents: a.subagents ? 'some' : 0,
+    subagents: a.subagents && !a.gone ? 'some' : 0, // a process that is gone runs no subagents
   };
 }

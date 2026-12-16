@@ -26,7 +26,7 @@ export interface Activity {
  * One Required component as the Card shows it (ADR 0003). An Unavailable component has the text "—",
  * the reason in its tooltip, and an `aria` text that says "not available" and why.
  */
-export interface CardField {
+export interface ComponentView {
   text: string;
   /** Tooltip. */
   title: string;
@@ -45,24 +45,24 @@ export interface CardData {
   /** The session name, else the Topic, else the folder. */
   name: string;
   /** The Topic: the tooltip of the name. */
-  topic: CardField;
+  topic: ComponentView;
   title: string;
   stateLabel: string;
   stateTitle: string;
   duration: string;
   /** Absent only when a Fresh Recap takes its place. */
-  prompt?: CardField;
+  prompt?: ComponentView;
   /** Conditional component: only a Fresh Recap. */
   recap?: { text: string; title: string };
   /** Absent only when a Fresh Recap takes its place. `head` is the tool name of a tool step. */
-  activity?: CardField & { type: 'tool' | 'text'; head: string };
-  context: CardField & { pct: number; level: 'low' | 'mid' | 'high' };
+  activity?: ComponentView & { type: 'tool' | 'text'; head: string };
+  context: ComponentView & { pct: number; level: 'low' | 'mid' | 'high' };
   /** Conditional component: absent when no subagent runs. `count` is empty when the Service gives no number. */
   agents?: { count: string; title: string };
-  model: CardField;
-  folder: CardField;
-  branch: CardField;
-  age: CardField;
+  model: ComponentView;
+  folder: ComponentView;
+  branch: ComponentView;
+  age: ComponentView;
   active: boolean;
   /** JSON for data-vscode-context: the native card menu reads it. */
   menu: string;

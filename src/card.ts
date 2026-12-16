@@ -1,10 +1,10 @@
 // The Card and the "Copy context" Markdown of one Session, built from a Service-neutral Session snapshot.
-// Every rule of ADR 0003 lives here: the Required components in a fixed order, Unavailable components and
+// The Card rules of ADR 0003 live here: the Required components in a fixed order, Unavailable components and
 // their reasons, the Fresh Recap that replaces the last request and the Activity, the down process, the
 // subagents without a number. Pure: no VS Code API, no file reads, so the unit tests can load it.
 import * as path from 'path';
 import { formatAge, formatDuration, formatWindow, modelName } from './format';
-import type { Activity, CardData, CardField, CardMenuContext, Kind, Service, Waits } from './protocol';
+import type { Activity, CardData, ComponentView, CardMenuContext, Kind, Service, Waits } from './protocol';
 import { HISTORY_PROMPT_MAX, HISTORY_REPLY_MAX, cut, type CardText } from './transcript';
 
 /** Why a Required component has no value. */
@@ -139,7 +139,7 @@ export function stateLabel(kind: Kind, waits: Waits | undefined, t: Translate): 
 /** A Required component, resolved: a value with its tooltip text, or a reason. */
 type Resolved = { text: string; full: string } | { reason: Reason };
 
-function field(label: string, r: Resolved, service: Service, t: Translate, title?: string): CardField {
+function componentView(label: string, r: Resolved, service: Service, t: Translate, title?: string): ComponentView {
   if ('reason' in r) {
     const why = reasonText(r.reason, service, t);
     return { text: DASH, title: `${label}: ${why}`, aria: `${label}: ${t('not available')}. ${why}`, unavailable: true };
@@ -182,8 +182,10 @@ function resolveActivity(a: Avail<Activity>): Resolved & { type: 'tool' | 'text'
   return { text: v.detail, full: v.full || text, type: v.type, head: v.title || '' };
 }
 
+const clampPct = (pct: number) => Math.max(0, Math.min(100, pct));
+
 function contextLabel(c: ContextUse): string {
-  const pct = Math.max(0, Math.min(100, c.pct));
+  const pct = clampPct(c.pct);
   const win = formatWindow(c.window);
   return `${c.exact ? '' : '~'}${Math.round(pct)}%` + (win ? ` / ${win}` : '');
 }
@@ -195,12 +197,12 @@ export function buildCard(s: SessionSnapshot, now: number, t: Translate): CardDa
   const label = stateLabel(s.kind, s.waits, t);
   const recap = shownRecap(s);
 
-  const topic = field(t('Topic'), resolve(s.topic, plain), s.service, t);
+  const topic = componentView(t('Topic'), resolve(s.topic, plain), s.service, t);
 
   let prompt: CardData['prompt'];
   let activity: CardData['activity'];
   if (!recap) {
-    prompt = field(
+    prompt = componentView(
       t('Last request'),
       resolve(s.prompt, (p) => p),
       s.service,
@@ -208,7 +210,7 @@ export function buildCard(s: SessionSnapshot, now: number, t: Translate): CardDa
       'value' in s.prompt ? `${t('Last request')}:\n${s.prompt.value.full}` : undefined
     );
     const a = resolveActivity(activityOf(s));
-    const f = field(t('Activity'), a, s.service, t, 'reason' in a ? undefined : a.full);
+    const f = componentView(t('Activity'), a, s.service, t, 'reason' in a ? undefined : a.full);
     activity = { ...f, type: a.type, head: a.head };
   }
 
@@ -216,7 +218,7 @@ export function buildCard(s: SessionSnapshot, now: number, t: Translate): CardDa
   let context: CardData['context'];
   if ('value' in s.context) {
     const c = s.context.value;
-    const pct = Math.max(0, Math.min(100, c.pct));
+    const pct = clampPct(c.pct);
     const text = contextLabel(c);
     context = {
       text,
@@ -227,7 +229,7 @@ export function buildCard(s: SessionSnapshot, now: number, t: Translate): CardDa
       level: pct >= 80 ? 'high' : pct >= 50 ? 'mid' : 'low',
     };
   } else {
-    context = { ...field(ctxLabel, { reason: s.context.missing }, s.service, t), pct: 0, level: 'low' };
+    context = { ...componentView(ctxLabel, { reason: s.context.missing }, s.service, t), pct: 0, level: 'low' };
   }
 
   const agents: CardData['agents'] = !s.subagents
@@ -263,16 +265,16 @@ export function buildCard(s: SessionSnapshot, now: number, t: Translate): CardDa
     activity,
     context,
     agents,
-    model: field(t('Model'), resolve(s.model, (m) => plain(modelName(m))), s.service, t),
-    folder: field(
+    model: componentView(t('Model'), resolve(s.model, (m) => plain(modelName(m))), s.service, t),
+    folder: componentView(
       t('Folder'),
       s.cwd ? plain(path.basename(s.cwd) || s.cwd) : { reason: 'unreadable' },
       s.service,
       t,
       s.cwd || undefined
     ),
-    branch: field(t('Branch'), resolve(s.branch, plain), s.service, t),
-    age: field(
+    branch: componentView(t('Branch'), resolve(s.branch, plain), s.service, t),
+    age: componentView(
       t('Running for'),
       s.startedAt ? plain(formatAge(now - s.startedAt)) : { reason: 'unreadable' },
       s.service,
