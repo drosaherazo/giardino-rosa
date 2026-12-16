@@ -33,8 +33,9 @@ const ICON: Record<IconName, string> = {
     '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 2.6-2.2 3.4-6 4.6"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
   clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.3 1.4"/>',
+  // The same rose as media/rose.svg (activity bar), on a 24 box: keep the two in step.
   rose:
-    '<path d="M6.5 5.5c0 4 2.4 6.5 5.5 6.5s5.5-2.5 5.5-6.5c-1.6.4-2.9 1.2-3.6 2.3C13.4 5.6 12.8 3.8 12 2.5c-.8 1.3-1.4 3.1-1.9 5.3-.7-1.1-2-1.9-3.6-2.3z"/><path d="M10.1 7.8c.3 1.6 1 2.5 1.9 2.5s1.6-.9 1.9-2.5"/><path d="M12 12v9.5"/><path d="M12 17c-1-1.9-2.8-2.9-5-2.7.6 2 2.5 3.1 5 2.7z"/><path d="M12 15c1-1.6 2.6-2.4 4.5-2.2-.5 1.8-2.2 2.7-4.5 2.2z"/>',
+    '<path d="M5.5 4.2C5.2 9.2 7.6 12.5 12 12.5s6.8-3.3 6.5-8.3c-2-.7-4-.5-5.7.4-1.8-1-4.6-1.1-7.3-.4z"/><path d="M9.4 7.6c0 1.7 1.1 2.6 2.6 2.6s2.5-.9 2.5-2.2c0-.8-.6-1.2-1.2-1"/><path d="M12 12.5V21"/><path d="M12 16c1.2-1.2 3-1.6 5-1.3-.5 1.6-2.4 2.4-5 2.1z" fill="currentColor"/><path d="M12 19.2c-1.1-1.5-2.9-2.1-5-1.9.5 1.8 2.5 2.5 5 1.9z" fill="currentColor"/>',
 };
 
 function svg(name: IconName, cls?: string, box?: number): string {
@@ -44,6 +45,7 @@ function svg(name: IconName, cls?: string, box?: number): string {
 const TEMPLATE = `
   <div class="head">
     <span class="dot" aria-hidden="true"></span>
+    <img class="service" alt="" hidden>
     <span class="name"></span>
     <span class="agents" hidden>${svg('agents')}<span class="agents-n"></span></span>
   </div>
@@ -151,12 +153,22 @@ function spring(el: HTMLElement, fromKeyboard: boolean): void {
 const KINDS: Kind[] = ['permission', 'waiting', 'working', 'dead'];
 
 // Toggled one by one, not rewritten: the transient classes (enter, pulse) must survive a redraw.
+// The logo of each service, as webview URIs: the extension sends them with every list.
+let serviceIcons: SessionsMessage['serviceIcons'] | undefined;
+
 function update(el: HTMLElement, it: CardData, active: boolean): void {
   for (const k of KINDS) el.classList.toggle(k, k === it.kind);
   el.classList.toggle('active', active);
   setAttr(el, 'title', it.title);
-  setAttr(el, 'aria-label', `${it.name}. ${it.stateLabel} ${it.duration}`);
+  setAttr(el, 'aria-label', `${it.name}. ${it.serviceLabel}. ${it.stateLabel} ${it.duration}`);
   setAttr(el, 'data-vscode-context', it.menu);
+
+  // The logo says the service; its name is in the tooltip and in the label for screen readers.
+  const service = q<HTMLImageElement>(el, '.service');
+  const icon = serviceIcons ? serviceIcons[it.service] : '';
+  show(service, !!icon);
+  if (icon && service.getAttribute('src') !== icon) service.src = icon;
+  setAttr(service, 'title', it.serviceLabel);
 
   setText(q(el, '.name'), it.name);
   setText(q(el, '.state-label'), it.stateLabel);
@@ -205,6 +217,7 @@ function update(el: HTMLElement, it: CardData, active: boolean): void {
 
 function render(msg: SessionsMessage): void {
   const items = msg.items || [];
+  serviceIcons = msg.serviceIcons;
   if (pending && (Date.now() > pending.until || items.some((it) => it.id === pending!.id && it.active))) {
     pending = undefined;
   }

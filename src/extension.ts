@@ -1,10 +1,11 @@
-// Giardino Rosa: one card per live Claude Code session in this VS Code window.
-// Data sources (all local, read-only except where noted):
+// Giardino Rosa: one card per live agent Session in this VS Code window: Claude Code and the Antigravity CLI.
+// Claude Code data sources (all local, read-only except where noted):
 //   ~/.claude/sessions/<pid>.json             live session registry (status, name, times)
-//   ~/.claude/state/giardino-rosa/<id>.json   exact context % copied by the status line script
+//   ~/.claude/state/giardino-rosa/<id>.json   exact context % and current model, copied by the status line script
 //   ~/.claude/projects/<slug>/<id>.jsonl      transcript: model, branch, last request, last activity, Topic, Recap,
 //                                             context % fallback
 //   ~/.claude/projects/<slug>/<id>/subagents  subagent transcripts, for the active agent count
+// Antigravity CLI data sources: see src/antigravity.ts.
 
 import * as vscode from 'vscode';
 import * as fs from 'fs';
@@ -24,6 +25,7 @@ import {
   stalledKind,
   waitsOf,
 } from './format';
+import { AgySessions, type AgySession } from './antigravity';
 import { findAncestor, parseProcessTable } from './processes';
 import {
   HISTORY_PROMPT_MAX,
@@ -34,11 +36,29 @@ import {
   readTranscriptTail,
   type TranscriptInfo,
 } from './transcript';
-import type { Activity, CardData, CardMenuContext, CardOrder, Kind, SessionsMessage, Waits, WebviewMessage } from './protocol';
+import type {
+  Activity,
+  CardData,
+  CardMenuContext,
+  CardOrder,
+  Kind,
+  Service,
+  SessionsMessage,
+  Waits,
+  WebviewMessage,
+} from './protocol';
 
-/** One record of ~/.claude/sessions/<pid>.json. Only the fields the view reads. */
+/**
+ * One Session as the view reads it. For Claude Code, a record of ~/.claude/sessions/<pid>.json
+ * (only the fields the view reads); for Antigravity, made from an AgySession (see agySession).
+ */
 interface RegistrySession {
+  /** Set by the view, not in the Claude Code record. */
+  service: Service;
+  /** Set by the view: the id of the Card. The session id for Claude Code, agy:<pid> for Antigravity. */
+  key: string;
   pid: number;
+  /** The id to resume the Session with. Empty for an Antigravity Session with no conversation yet. */
   sessionId: string;
   cwd: string;
   name?: string;
@@ -97,6 +117,10 @@ const SESSIONS_DIR = path.join(CLAUDE_DIR, 'sessions');
 const STATE_DIR = path.join(CLAUDE_DIR, 'state', 'giardino-rosa');
 const PROJECTS_DIR = path.join(CLAUDE_DIR, 'projects');
 
+const SERVICE_LABEL: Record<Service, string> = { claude: 'Claude Code', antigravity: 'Antigravity' };
+// The logo of each service, in media/services. They belong to their makers: see media/services/NOTICE.md.
+const SERVICE_ICON: Record<Service, string> = { claude: 'claude.svg', antigravity: 'antigravity.png' };
+
 const TICK_MS = 1000; // redraw timers
 const PROC_TABLE_TTL_MS = 30000; // re-read the process tree at most this often unless pids change
 const AGENT_ACTIVE_MS = 30000; // a subagent transcript written this recently counts as active
@@ -106,6 +130,8 @@ const AGENT_ACTIVE_MS = 30000; // a subagent transcript written this recently co
 const KNOWN_AGENTS: Agent[] = [
   { id: 'claude', label: 'Claude Code', vendor: 'Anthropic', bin: 'claude', command: 'claude' },
   { id: 'claude-continue', label: 'Claude Code', vendor: 'Anthropic', bin: 'claude', command: 'claude --continue', variant: 'continue' },
+  { id: 'antigravity', label: 'Antigravity CLI', vendor: 'Google', bin: 'agy', command: 'agy' },
+  { id: 'antigravity-continue', label: 'Antigravity CLI', vendor: 'Google', bin: 'agy', command: 'agy --continue', variant: 'continue' },
   { id: 'gemini', label: 'Gemini CLI', vendor: 'Google', bin: 'gemini', command: 'gemini' },
   { id: 'codex', label: 'Codex CLI', vendor: 'OpenAI', bin: 'codex', command: 'codex' },
   { id: 'copilot', label: 'Copilot CLI', vendor: 'GitHub', bin: 'copilot', command: 'copilot' },
@@ -134,13 +160,47 @@ function isAlive(pid: number): boolean {
   }
 }
 
-function transcriptPath(session: RegistrySession): string {
+// The Claude Code transcript of a Session. Undefined for the other services: they have no transcript file to read.
+function transcriptPath(session: RegistrySession): string | undefined {
+  if (session.service !== 'claude') return undefined;
   return path.join(PROJECTS_DIR, projectSlug(session.cwd), `${session.sessionId}.jsonl`);
 }
 
-// Name on the card: the session name (/rename), else the Topic, else the folder, else the start of the id.
+// The command that opens the Session again. Undefined when there is no id to resume yet.
+function resumeCommand(s: RegistrySession): string | undefined {
+  if (!s.sessionId) return undefined;
+  return s.service === 'antigravity' ? `agy --conversation ${s.sessionId}` : `claude --resume ${s.sessionId}`;
+}
+
+// Name on the card: the session name (/rename, or the conversation title), else the Topic, else the folder,
+// else the start of the id, else the service.
 function sessionName(s: RegistrySession, info: TranscriptInfo | undefined): string {
-  return s.name || (info && info.topic) || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
+  return (
+    s.name || (info && info.topic) || path.basename(s.cwd || '') || s.sessionId.slice(0, 8) || SERVICE_LABEL[s.service]
+  );
+}
+
+// An Antigravity process as the view reads a Session. Its title is the name, its summary the Topic.
+function agySession(a: AgySession): RegistrySession {
+  return {
+    service: 'antigravity',
+    key: `agy:${a.pid}`,
+    pid: a.pid,
+    sessionId: a.conversationId || '',
+    cwd: a.cwd,
+    name: a.title,
+    status: a.status,
+    statusUpdatedAt: a.statusUpdatedAt,
+    startedAt: a.startedAt,
+    version: a.version,
+  };
+}
+
+// The Claude Code registry: ~/.claude/sessions/<pid>.json. A killed process leaves its file behind.
+function readClaudeSession(file: string): RegistrySession | undefined {
+  const s = readJson<Omit<RegistrySession, 'service' | 'key'>>(file);
+  if (!s || typeof s.pid !== 'number' || !s.sessionId) return undefined;
+  return { ...s, service: 'claude', key: s.sessionId };
 }
 
 // When the Session entered its current state: the start of the time on the card.
@@ -161,7 +221,8 @@ function stateLabelOf(kind: Kind, waits: Waits | undefined): string {
 
 // What the transcript tail says about the session. Cached by file mtime.
 const transcriptCache = new Map<string, { mtime: number; value: TranscriptInfo }>();
-function transcriptInfo(file: string): TranscriptInfo | undefined {
+function transcriptInfo(file: string | undefined): TranscriptInfo | undefined {
+  if (!file) return undefined;
   let mtime: number;
   try {
     mtime = fs.statSync(file).mtimeMs;
@@ -177,8 +238,32 @@ function transcriptInfo(file: string): TranscriptInfo | undefined {
   return value;
 }
 
-function contextPercent(session: RegistrySession, info: TranscriptInfo | undefined): ContextUsage | undefined {
-  const exact = readJson<{ pct?: unknown; window?: number }>(path.join(STATE_DIR, `${session.sessionId}.json`));
+/** ~/.claude/state/giardino-rosa/<id>.json, written by scripts/statusline-snippet.js. Every field can be missing. */
+interface StatusLineState {
+  pct?: unknown;
+  window?: number;
+  /** The model id the session uses now, also before its first reply and right after /model. */
+  model?: unknown;
+}
+
+function statusLineState(session: RegistrySession): StatusLineState | undefined {
+  if (session.service !== 'claude') return undefined;
+  return readJson<StatusLineState>(path.join(STATE_DIR, `${session.sessionId}.json`));
+}
+
+// The model of a Claude Code Session: the status line copy when there is one (it is there before the first reply
+// and follows /model at once), else the model of the last reply in the transcript.
+function withModel(info: TranscriptInfo | undefined, state: StatusLineState | undefined): TranscriptInfo | undefined {
+  const model = state && typeof state.model === 'string' ? state.model.trim() : '';
+  return model ? { ...info, model } : info; // a copy: `info` is the transcript cache entry
+}
+
+function contextPercent(
+  session: RegistrySession,
+  info: TranscriptInfo | undefined,
+  exact: StatusLineState | undefined
+): ContextUsage | undefined {
+  if (session.service !== 'claude') return undefined;
   if (exact && typeof exact.pct === 'number') return { pct: exact.pct, exact: true, window: exact.window };
   if (!info || info.tokens === undefined) return undefined;
   const window = guessWindow(info.model);
@@ -186,6 +271,7 @@ function contextPercent(session: RegistrySession, info: TranscriptInfo | undefin
 }
 
 function activeAgents(session: RegistrySession): number {
+  if (session.service !== 'claude') return 0;
   const dir = path.join(PROJECTS_DIR, projectSlug(session.cwd), session.sessionId, 'subagents');
   let n = 0;
   try {
@@ -346,7 +432,7 @@ function killTree(pid: number): Promise<void> {
       execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10000 }, () => resolve());
     } else {
       try {
-        process.kill(pid, 'SIGTERM'); // Claude Code saves and exits on SIGTERM
+        process.kill(pid, 'SIGTERM'); // Claude Code and agy save and exit on SIGTERM
       } catch {
         // already gone
       }
@@ -359,12 +445,14 @@ function killTree(pid: number): Promise<void> {
 function compactContext(it: SessionItem): string {
   const s = it.session;
   const info: TranscriptInfo = it.info || {};
-  const history = readHistory(transcriptPath(s));
+  const file = transcriptPath(s);
+  const history = file ? readHistory(file) : { prompts: [], reply: '' };
   const state = stateLabelOf(it.kind, it.waits);
   const since = it.kind === 'dead' ? '' : ` (${formatDuration(Date.now() - stateSince(s))})`;
   const name = sessionName(s, info);
   const lines = [`## ${name}`, ''];
   if (info.topic && info.topic !== name) lines.push(`- ${vscode.l10n.t('Topic')}: ${info.topic}`);
+  lines.push(`- ${vscode.l10n.t('Service')}: ${SERVICE_LABEL[s.service]}`);
   lines.push(`- ${vscode.l10n.t('State')}: ${state}${since}`);
   if (s.cwd) lines.push(`- ${vscode.l10n.t('Folder')}: \`${s.cwd}\``);
   if (info.branch) lines.push(`- ${vscode.l10n.t('Branch')}: \`${info.branch}\``);
@@ -375,7 +463,8 @@ function compactContext(it: SessionItem): string {
     : '';
   const tech = [model && `${vscode.l10n.t('Model')}: ${model}`, ctx && `${vscode.l10n.t('Context used')}: ${ctx}`];
   if (tech.some(Boolean)) lines.push(`- ${tech.filter(Boolean).join(' · ')}`);
-  lines.push(`- ${vscode.l10n.t('Resume')}: \`claude --resume ${s.sessionId}\``);
+  const resume = resumeCommand(s);
+  if (resume) lines.push(`- ${vscode.l10n.t('Resume')}: \`${resume}\``);
 
   if (info.recap) lines.push('', `### ${vscode.l10n.t('Recap')}`, '', info.recap.full);
   if (history.prompts.length) {
@@ -406,7 +495,7 @@ function typeInTerminal(terminal: vscode.Terminal, text: string): void {
 // (Shift+F10 or the menu key on a focused card). VS Code passes the card's context object as the argument.
 function registerCardCommands(context: vscode.ExtensionContext, model: SessionsModel): void {
   const card = (fn: (it: SessionItem) => unknown) => (ctx: CardMenuContext | undefined) => {
-    const it = ctx && model.find(ctx.sessionId);
+    const it = ctx && model.find(ctx.cardId);
     return it ? fn(it) : undefined;
   };
   const copied = (what: string) => vscode.window.setStatusBarMessage(`$(check) ${what}`, 2500);
@@ -426,6 +515,7 @@ function registerCardCommands(context: vscode.ExtensionContext, model: SessionsM
     vscode.commands.registerCommand(
       'giardinoRosa.card.copyId',
       card(async (it) => {
+        if (!it.session.sessionId) return;
         await vscode.env.clipboard.writeText(it.session.sessionId);
         copied(vscode.l10n.t('Session ID copied'));
       })
@@ -433,7 +523,9 @@ function registerCardCommands(context: vscode.ExtensionContext, model: SessionsM
     vscode.commands.registerCommand(
       'giardinoRosa.card.copyResume',
       card(async (it) => {
-        await vscode.env.clipboard.writeText(`claude --resume ${it.session.sessionId}`);
+        const resume = resumeCommand(it.session);
+        if (!resume) return;
+        await vscode.env.clipboard.writeText(resume);
         copied(vscode.l10n.t('Resume command copied'));
       })
     ),
@@ -441,7 +533,7 @@ function registerCardCommands(context: vscode.ExtensionContext, model: SessionsM
       'giardinoRosa.card.openTranscript',
       card(async (it) => {
         const file = transcriptPath(it.session);
-        if (!fs.existsSync(file)) {
+        if (!file || !fs.existsSync(file)) {
           vscode.window.showWarningMessage(vscode.l10n.t('The session has no transcript yet.'));
           return;
         }
@@ -457,6 +549,7 @@ function registerCardCommands(context: vscode.ExtensionContext, model: SessionsM
       card((it) => {
         // The menu can be open for a while: check the state again now. Only a wait for a reply (Stalled or not):
         // in a permission prompt the text would go into the answer.
+        if (it.session.service !== 'claude') return;
         if (it.waits !== 'reply' || !it.terminal) {
           vscode.window.showInformationMessage(
             vscode.l10n.t('The session "{0}" is not waiting for you now. Try again when it is.', sessionName(it.session, it.info))
@@ -469,21 +562,22 @@ function registerCardCommands(context: vscode.ExtensionContext, model: SessionsM
     vscode.commands.registerCommand(
       'giardinoRosa.card.resume',
       card((it) => {
-        if (it.alive || !it.terminal) return;
-        typeInTerminal(it.terminal, `claude --resume ${it.session.sessionId}`);
+        const resume = resumeCommand(it.session);
+        if (it.alive || !it.terminal || !resume) return;
+        typeInTerminal(it.terminal, resume);
       })
     ),
     vscode.commands.registerCommand(
       'giardinoRosa.card.close',
-      card((it) => closeSession(model, it.session.sessionId, false))
+      card((it) => closeSession(model, it.session.key, false))
     ),
     vscode.commands.registerCommand(
       'giardinoRosa.card.closeWithTerminal',
-      card((it) => closeSession(model, it.session.sessionId, true))
+      card((it) => closeSession(model, it.session.key, true))
     ),
     vscode.commands.registerCommand(
       'giardinoRosa.card.closeTerminal',
-      card((it) => closeSession(model, it.session.sessionId, true))
+      card((it) => closeSession(model, it.session.key, true))
     )
   );
 }
@@ -508,11 +602,14 @@ async function closeSession(model: SessionsModel, id: string, withTerminal: bool
   }
 
   const action = withTerminal ? vscode.l10n.t('Close session and terminal') : vscode.l10n.t('Close session');
-  const resume = vscode.l10n.t('To open it again later: claude --resume {0}', s.sessionId);
-  const detail =
-    it.kind === 'working'
-      ? `${vscode.l10n.t('The session is working now. Closing it stops the current task.')}\n\n${resume}`
-      : resume;
+  const command = resumeCommand(s);
+  const resume = command ? vscode.l10n.t('To open it again later: {0}', command) : '';
+  const detail = [
+    it.kind === 'working' ? vscode.l10n.t('The session is working now. Closing it stops the current task.') : '',
+    resume,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   const pick = await vscode.window.showWarningMessage(
     vscode.l10n.t('Close the session "{0}"?', name),
     { modal: true, detail },
@@ -534,10 +631,12 @@ class SessionsModel {
   private procTable = new Map<number, number>();
   procTableAt = 0;
   private procTablePids = '';
-  private readonly pidToTerminal = new Map<number, vscode.Terminal>(); // claude pid -> terminal
+  private readonly pidToTerminal = new Map<number, vscode.Terminal>(); // agent pid -> terminal
   private loading: Promise<void> | undefined;
   private readonly lastKinds = new Map<string, Kind>(); // session id -> kind at the previous update, to detect changes
-  private readonly firstSeen = new Map<string, number>(); // session id -> place in the static card order
+  private readonly firstSeen = new Map<string, number>(); // card id -> place in the static card order
+
+  constructor(private readonly agy: AgySessions) {}
 
   // Re-read everything and rebuild the list.
   async reload(): Promise<void> {
@@ -554,8 +653,8 @@ class SessionsModel {
       // folder missing: no sessions
     }
     const all = files
-      .map((f) => readJson<RegistrySession>(path.join(SESSIONS_DIR, f)))
-      .filter((s): s is RegistrySession => !!s && typeof s.pid === 'number' && !!s.sessionId);
+      .map((f) => readClaudeSession(path.join(SESSIONS_DIR, f)))
+      .filter((s): s is RegistrySession => !!s);
     // A killed process leaves its registry file behind. After "Resume" the same session id
     // shows twice: keep the live one.
     const byId = new Map<string, RegistrySession>();
@@ -563,7 +662,8 @@ class SessionsModel {
       const prev = byId.get(s.sessionId);
       if (!prev || (!isAlive(prev.pid) && isAlive(s.pid))) byId.set(s.sessionId, s);
     }
-    const sessions = [...byId.values()];
+    await this.agy.refresh();
+    const sessions = [...byId.values(), ...this.agy.list().map(agySession)];
 
     await this._mapTerminals(sessions.map((s) => s.pid));
 
@@ -584,7 +684,7 @@ class SessionsModel {
     this.refreshDerived();
   }
 
-  // Which terminal of this window each claude pid runs in (walks up the process tree).
+  // Which terminal of this window each agent pid runs in (walks up the process tree).
   private async _mapTerminals(pids: number[]): Promise<void> {
     const terminals = new Map<number, vscode.Terminal>();
     await Promise.all(
@@ -616,6 +716,12 @@ class SessionsModel {
     }
   }
 
+  // Per-tick update: asks the agy processes for their state first, when there are Antigravity cards.
+  async tick(): Promise<void> {
+    if (this.items.some((i) => i.session.service === 'antigravity')) await this.agy.refresh();
+    this.refreshDerived();
+  }
+
   // Cheap per-tick update: liveness, transcript, %, agents. No process tree walk.
   refreshDerived(): void {
     const config = vscode.workspace.getConfiguration('giardinoRosa');
@@ -623,14 +729,18 @@ class SessionsModel {
     const order = config.get<CardOrder>('cardOrder', 'static');
     const now = Date.now();
     for (const it of this.items) {
-      const fresh = readJson<RegistrySession>(path.join(SESSIONS_DIR, `${it.session.pid}.json`));
+      const fresh = this._fresh(it.session);
       if (fresh) it.session = fresh;
       it.alive = isAlive(it.session.pid);
       const kind = kindOf(it.session.status, it.alive);
       it.waits = waitsOf(kind);
       it.kind = stalledKind(kind, now - stateSince(it.session, now), stalledAfter);
-      it.info = transcriptInfo(transcriptPath(it.session));
-      it.context = contextPercent(it.session, it.info);
+      const state = statusLineState(it.session);
+      it.info =
+        it.session.service === 'antigravity'
+          ? agyInfo(this.agy.get(it.session.pid))
+          : withModel(transcriptInfo(transcriptPath(it.session)), state);
+      it.context = contextPercent(it.session, it.info, state);
       it.agents = activeAgents(it.session);
     }
     // A session seen for the first time only records its kind: no event for sessions already open.
@@ -639,19 +749,19 @@ class SessionsModel {
     // so the card keeps its place.
     const changes: KindChange[] = [];
     for (const it of this.items) {
-      const id = it.session.sessionId;
+      const id = it.session.key;
       const from = this.lastKinds.get(id);
       if (from && from !== it.kind) changes.push({ item: it, from, to: it.kind });
       this.lastKinds.set(id, it.kind);
       if (!this.firstSeen.has(id)) this.firstSeen.set(id, it.session.startedAt || now);
     }
-    const ids = new Set(this.items.map((i) => i.session.sessionId));
+    const ids = new Set(this.items.map((i) => i.session.key));
     for (const id of this.lastKinds.keys()) if (!ids.has(id)) this.lastKinds.delete(id);
     for (const id of this.firstSeen.keys()) if (!ids.has(id)) this.firstSeen.delete(id);
     const key = (it: SessionItem) => ({
       kind: it.kind,
       since: stateSince(it.session, now),
-      seen: this.firstSeen.get(it.session.sessionId) || now,
+      seen: this.firstSeen.get(it.session.key) || now,
     });
     this.items.sort((a, b) => compareCards(order, key(a), key(b)));
     this._onDidChange.fire();
@@ -662,9 +772,24 @@ class SessionsModel {
     return this.items.filter((i) => !!i.waits).length; // Stalled included: it still waits for you
   }
 
-  find(id: string): SessionItem | undefined {
-    return this.items.find((i) => i.session.sessionId === id);
+  find(key: string): SessionItem | undefined {
+    return this.items.find((i) => i.session.key === key);
   }
+
+  // The newest record of a Session. Undefined keeps the one the item has: a Claude Code record that is gone,
+  // or an agy process whose daemon file is gone.
+  private _fresh(s: RegistrySession): RegistrySession | undefined {
+    if (s.service === 'antigravity') {
+      const a = this.agy.get(s.pid);
+      return a && agySession(a);
+    }
+    return readClaudeSession(path.join(SESSIONS_DIR, `${s.pid}.json`));
+  }
+}
+
+// What the card shows of an Antigravity Session: its summary as the Topic, and its model. The rest is not available.
+function agyInfo(a: AgySession | undefined): TranscriptInfo | undefined {
+  return a && { topic: a.summary, model: a.model };
 }
 
 // One card's data, with every text already localized and formatted.
@@ -703,12 +828,14 @@ function cardOf(it: SessionItem): CardData {
     name,
     s.cwd,
     `PID ${s.pid} · ${it.alive ? vscode.l10n.t('alive') : vscode.l10n.t('not running')}`,
-    s.version ? `Claude Code ${s.version}` : '',
+    s.version ? `${SERVICE_LABEL[s.service]} ${s.version}` : SERVICE_LABEL[s.service],
     vscode.l10n.t('Click: go to its terminal · Right-click: more actions'),
   ];
 
   return {
-    id: s.sessionId,
+    id: s.key,
+    service: s.service,
+    serviceLabel: SERVICE_LABEL[s.service],
     kind: it.kind,
     name,
     title: tip.filter(Boolean).join('\n'),
@@ -732,7 +859,9 @@ function cardOf(it: SessionItem): CardData {
     // and VS Code passes the object to the command.
     menu: JSON.stringify({
       webviewSection: 'card',
-      sessionId: s.sessionId,
+      cardId: s.key,
+      sessionService: s.service,
+      sessionHasId: !!s.sessionId,
       sessionKind: it.kind,
       sessionWaits: it.waits,
       preventDefaultContextMenuItems: true,
@@ -742,6 +871,7 @@ function cardOf(it: SessionItem): CardData {
 
 class SessionsView implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
+  private serviceIcons: Record<Service, string> | undefined;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -753,6 +883,8 @@ class SessionsView implements vscode.WebviewViewProvider {
     const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
     const scripts = vscode.Uri.joinPath(this.context.extensionUri, 'out', 'webview');
     view.webview.options = { enableScripts: true, localResourceRoots: [media, scripts] };
+    const icon = (s: Service) => view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'services', SERVICE_ICON[s])).toString();
+    this.serviceIcons = { claude: icon('claude'), antigravity: icon('antigravity') };
     view.webview.html = this._html(view.webview, media, scripts);
     view.webview.onDidReceiveMessage((msg: WebviewMessage | undefined) => {
       if (!msg) return;
@@ -769,10 +901,11 @@ class SessionsView implements vscode.WebviewViewProvider {
   }
 
   post(): void {
-    if (!this.view || !this.view.visible) return;
+    if (!this.view || !this.view.visible || !this.serviceIcons) return;
     const msg: SessionsMessage = {
       type: 'sessions',
-      empty: vscode.l10n.t('No Claude Code sessions are running in the terminals of this window.'),
+      serviceIcons: this.serviceIcons,
+      empty: vscode.l10n.t('No Claude Code or Antigravity sessions are running in the terminals of this window.'),
       newLabel: vscode.l10n.t('New session'),
       items: this.model.items.map(cardOf),
     };
@@ -837,7 +970,8 @@ function notifyChange({ item, from, to }: KindChange): void {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  const model = new SessionsModel();
+  const agy = new AgySessions();
+  const model = new SessionsModel(agy);
   const view = new SessionsView(context, model);
   context.subscriptions.push(vscode.window.registerWebviewViewProvider('giardinoRosa.sessions', view));
 
@@ -873,7 +1007,9 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
-  for (const dir of [SESSIONS_DIR, STATE_DIR]) {
+  // The Claude Code folders are made when missing; the Antigravity one is watched only when agy made it.
+  const watched = [SESSIONS_DIR, STATE_DIR, ...agy.watchDirs().filter((d) => fs.existsSync(d))];
+  for (const dir of watched) {
     try {
       fs.mkdirSync(dir, { recursive: true });
       const w = fs.watch(dir, scheduleReload);
@@ -887,7 +1023,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let ticks = 0;
   const timer = setInterval(() => {
     if (++ticks % 10 === 0) model.reload();
-    else if (model.items.length) model.refreshDerived();
+    else if (model.items.length) model.tick();
   }, TICK_MS);
   context.subscriptions.push({ dispose: () => clearInterval(timer) });
 
