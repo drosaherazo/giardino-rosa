@@ -53,6 +53,12 @@
         "category": "Giardino Rosa"
       },
       {
+        "command": "giardinoRosa.newSessionAsk",
+        "title": "%command.newSessionAsk%",
+        "icon": "$(list-selection)",
+        "category": "Giardino Rosa"
+      },
+      {
         "command": "giardinoRosa.refresh",
         "title": "%command.refresh%",
         "icon": "$(refresh)",
@@ -133,6 +139,11 @@
           "group": "navigation@1"
         },
         {
+          "command": "giardinoRosa.newSessionAsk",
+          "when": "view == giardinoRosa.sessions",
+          "group": "1_new@1"
+        },
+        {
           "command": "giardinoRosa.refresh",
           "when": "view == giardinoRosa.sessions",
           "group": "navigation@2"
@@ -200,9 +211,14 @@
           "group": "1_list@1"
         },
         {
-          "command": "giardinoRosa.refresh",
+          "command": "giardinoRosa.newSessionAsk",
           "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'list'",
           "group": "1_list@2"
+        },
+        {
+          "command": "giardinoRosa.refresh",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'list'",
+          "group": "1_list@3"
         }
       ],
       "commandPalette": [
@@ -280,6 +296,24 @@
             }
           }
         },
+        "giardinoRosa.defaultAgent": {
+          "type": "string",
+          "default": "",
+          "examples": [
+            "claude",
+            "claude-continue",
+            "gemini",
+            "codex",
+            "copilot",
+            "cursor-agent",
+            "opencode",
+            "qwen",
+            "aider",
+            "amp",
+            "goose"
+          ],
+          "markdownDescription": "%config.defaultAgent%"
+        },
         "giardinoRosa.notifications": {
           "type": "string",
           "enum": [
@@ -294,6 +328,23 @@
             "%config.notifications.off%"
           ],
           "markdownDescription": "%config.notifications%"
+        },
+        "giardinoRosa.sessionLocation": {
+          "type": "string",
+          "enum": [
+            "panel",
+            "split",
+            "editor",
+            "editorBeside"
+          ],
+          "default": "panel",
+          "enumDescriptions": [
+            "%config.sessionLocation.panel%",
+            "%config.sessionLocation.split%",
+            "%config.sessionLocation.editor%",
+            "%config.sessionLocation.editorBeside%"
+          ],
+          "markdownDescription": "%config.sessionLocation%"
         }
       }
     }

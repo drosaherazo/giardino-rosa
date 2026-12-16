@@ -37,6 +37,14 @@ Right-click the empty part of the view for **New agent session** and **Refresh s
 
 Click **+** in the view title, or run **Giardino Rosa: New agent session** from the Command Palette. Select the agent, then the folder. The session starts in a new terminal.
 
+To start faster:
+
+- If the workspace has only one folder, the launcher uses it and does not ask.
+- The `giardinoRosa.defaultAgent` setting selects the agent that **+** starts without asking: a known id (`claude`, `claude-continue`, `gemini`, `codex`, …) or the label or command of an agent of `giardinoRosa.agents`. If that agent is not found, the launcher asks.
+- **Giardino Rosa: New agent session…** (in the **…** menu of the view title and in the menu of the empty part of the view) always asks for the agent and the folder, also for a folder outside the workspace.
+
+The `giardinoRosa.sessionLocation` setting selects where that terminal opens: `panel` (the terminal panel, default), `split` (split next to the active terminal), `editor` (a tab in the active editor group) or `editorBeside` (an editor group beside the active editor).
+
 The launcher shows only the agent CLIs that it finds on `PATH`: Claude Code (new session, or continue the last one), Gemini CLI, Codex CLI, Copilot CLI, Cursor Agent, OpenCode, Qwen Code, Aider, Amp and Goose. To add another CLI, use the `giardinoRosa.agents` setting:
 
 ```json

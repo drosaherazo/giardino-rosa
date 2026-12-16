@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The `giardinoRosa.sessionLocation` setting selects where **New agent session** opens the terminal: `panel`, `split`, `editor` or `editorBeside`.
+- The `giardinoRosa.defaultAgent` setting selects the agent that **New agent session** starts without asking.
+- If the workspace has only one folder, **New agent session** uses it and does not ask.
+- New command **New agent session…**: always asks for the agent and the folder.
+
 ## 0.5.0
 
 - Right-click a card, or press Shift+F10 on it, to open a native VS Code menu: go to the terminal, copy a compact context of the session (Markdown), copy the session ID or the resume command, open the transcript, reveal the folder, send `/compact`, resume a session whose process is down, and close the session or its terminal. The menu shows only the actions that apply to the state of the session.
