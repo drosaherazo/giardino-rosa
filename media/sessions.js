@@ -17,7 +17,6 @@
     folder: '<path d="M1.5 4.5a1 1 0 0 1 1-1h3.3l1.5 1.5h6.2a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/>',
     branch:
       '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 2.6-2.2 3.4-6 4.6"/>',
-    close: '<path d="M4 4l8 8M12 4l-8 8"/>',
     plus: '<path d="M8 3v10M3 8h10"/>',
     clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.3 1.4"/>',
     rose:
@@ -33,7 +32,6 @@
       <span class="dot" aria-hidden="true"></span>
       <span class="name"></span>
       <span class="agents" hidden>${svg('agents')}<span class="agents-n"></span></span>
-      <button type="button" class="close">${svg('close')}</button>
     </div>
     <div class="state"><span class="state-label"></span><span class="duration"></span></div>
     <p class="prompt" hidden></p>
@@ -84,12 +82,8 @@
     el.innerHTML = TEMPLATE;
     const focus = () => vscode.postMessage({ type: 'focus', id });
     el.addEventListener('click', focus);
-    q(el, '.close').addEventListener('click', (e) => {
-      e.stopPropagation(); // the card itself focuses the terminal
-      vscode.postMessage({ type: 'close', id });
-    });
+    // Right-click opens the native VS Code menu: VS Code reads data-vscode-context, set in update().
     el.addEventListener('keydown', (e) => {
-      if (e.target !== el) return; // keys on the close button act on the button only
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         focus();
@@ -102,6 +96,7 @@
     setAttr(el, 'class', `card ${it.kind}${it.active ? ' active' : ''}`);
     setAttr(el, 'title', it.title);
     setAttr(el, 'aria-label', `${it.name}. ${it.stateLabel} ${it.duration}`);
+    setAttr(el, 'data-vscode-context', it.menu);
 
     setText(q(el, '.name'), it.name);
     setText(q(el, '.state-label'), it.stateLabel);
@@ -111,10 +106,6 @@
     show(agents, it.agents > 0);
     setText(q(el, '.agents-n'), String(it.agents));
     setAttr(agents, 'title', it.agentsTitle);
-
-    const close = q(el, '.close');
-    setAttr(close, 'title', it.closeTitle);
-    setAttr(close, 'aria-label', `${it.closeTitle}: ${it.name}`);
 
     const prompt = q(el, '.prompt');
     show(prompt, !!it.prompt);

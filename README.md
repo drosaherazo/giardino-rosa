@@ -11,20 +11,27 @@ Each card shows:
 - **Active subagents**: the number of subagents that wrote to their transcript in the last 30 seconds.
 - **Model, folder, git branch and session age.**
 
-Sessions that need you show first. Click a card, or press Enter on it, to focus the terminal of that session. The card of the active terminal has a stronger border. The rose icon in the activity bar shows how many sessions wait for you. Colors come from the active theme.
+Sessions that need you show first. Click a card, or press Enter on it, to focus the terminal of that session. Right-click it for more actions (see [Card menu](#card-menu)). The card of the active terminal has a stronger border. The rose icon in the activity bar shows how many sessions wait for you. Colors come from the active theme.
 
 ## Notifications
 
 When a session finishes a turn and waits for you, or needs permission, VS Code shows a notification with the end of the last reply or the tool that asks. Click **Go to terminal** to open the session. There is no notification when the window has focus and the session's terminal is the active one. The `giardinoRosa.notifications` setting selects `all`, `permission` or `off`.
 
-## Close a session
+## Card menu
 
-Move the pointer on a card and click **×**. A dialog asks you to confirm, with two options:
+Right-click a card to open its menu. On a card that has the keyboard focus, press Shift+F10 or the menu key. The menu is the native VS Code menu: it follows the theme and works with the keyboard like the other menus of VS Code. It shows only the actions that apply to the state of the session.
 
-- **Close session**: stops the Claude Code process and the commands it started. The terminal stays open. The dialog shows the `claude --resume <id>` command to open the session again.
-- **Close session and terminal**: also closes the terminal.
+- **Go to terminal**: the same as a click on the card.
+- **Copy compact context**: copies a Markdown summary of the session: name, state, folder, branch, model, context used, the command to resume it, the last 3 requests and the last reply. Paste it in another session, a chat or a ticket. The summary comes from the local transcript only.
+- **Copy session ID** and **Copy resume command** (`claude --resume <id>`).
+- **Open transcript**: opens the session's `.jsonl` file in the editor.
+- **Reveal folder in file manager**: shows the session folder in the file manager of the operating system.
+- **Send /compact**: types `/compact` in the session's terminal. Only when the session waits for you.
+- **Resume in this terminal**: types `claude --resume <id>` in the terminal. Only when the process is down.
+- **Close session** and **Close session and terminal**: stop the Claude Code process and the commands it started. A dialog asks you to confirm and shows the command to resume the session. If the session works on a task, the dialog tells you that the task stops.
+- **Close terminal**: only when the process is down.
 
-If the session works on a task, the dialog tells you that the task stops. If the process is already down, **×** closes the terminal.
+Right-click the empty part of the view for **New agent session** and **Refresh sessions**.
 
 ## Start a new agent session
 
@@ -44,7 +51,7 @@ Only Claude Code sessions show as cards. The other agents run in their terminal,
 
 ```sh
 npx @vscode/vsce package
-code --install-extension giardino-rosa-0.4.0.vsix
+code --install-extension giardino-rosa-0.5.0.vsix
 ```
 
 ## Exact context percentage
@@ -52,6 +59,10 @@ code --install-extension giardino-rosa-0.4.0.vsix
 Claude Code gives the exact context percentage only to the status line command. To show the same number, paste `scripts/statusline-snippet.js` into your status line script, after the line that parses the JSON input into `j`. The snippet writes `~/.claude/state/giardino-rosa/<session_id>.json`.
 
 If this file is not there, the view estimates the percentage from the transcript and shows it with a `~` prefix.
+
+## Look
+
+The cards have a glass look: a translucent gradient with a light rim on the top edge, a soft shadow and a tint of the state color. A glow on the left edge shows the state. In high contrast themes, and when the system asks for less transparency, the cards are flat with solid borders.
 
 ## Data it reads
 

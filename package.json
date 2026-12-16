@@ -2,7 +2,7 @@
   "name": "giardino-rosa",
   "displayName": "Giardino Rosa",
   "description": "%description%",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "giardino",
   "license": "MIT",
   "engines": {
@@ -57,6 +57,72 @@
         "title": "%command.refresh%",
         "icon": "$(refresh)",
         "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.focus",
+        "title": "%command.card.focus%",
+        "icon": "$(terminal)",
+        "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.copyContext",
+        "title": "%command.card.copyContext%",
+        "icon": "$(copy)",
+        "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.copyId",
+        "title": "%command.card.copyId%",
+        "icon": "$(copy)",
+        "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.copyResume",
+        "title": "%command.card.copyResume%",
+        "icon": "$(copy)",
+        "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.openTranscript",
+        "title": "%command.card.openTranscript%",
+        "icon": "$(file-code)",
+        "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.revealFolder",
+        "title": "%command.card.revealFolder%",
+        "icon": "$(folder-opened)",
+        "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.compact",
+        "title": "%command.card.compact%",
+        "icon": "$(fold)",
+        "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.resume",
+        "title": "%command.card.resume%",
+        "icon": "$(debug-restart)",
+        "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.close",
+        "title": "%command.card.close%",
+        "icon": "$(close)",
+        "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.closeWithTerminal",
+        "title": "%command.card.closeWithTerminal%",
+        "icon": "$(close-all)",
+        "category": "Giardino Rosa"
+      },
+      {
+        "command": "giardinoRosa.card.closeTerminal",
+        "title": "%command.card.closeTerminal%",
+        "icon": "$(trash)",
+        "category": "Giardino Rosa"
       }
     ],
     "menus": {
@@ -70,6 +136,119 @@
           "command": "giardinoRosa.refresh",
           "when": "view == giardinoRosa.sessions",
           "group": "navigation@2"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "giardinoRosa.card.focus",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card'",
+          "group": "1_go@1"
+        },
+        {
+          "command": "giardinoRosa.card.copyContext",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card'",
+          "group": "2_copy@1"
+        },
+        {
+          "command": "giardinoRosa.card.copyId",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card'",
+          "group": "2_copy@2"
+        },
+        {
+          "command": "giardinoRosa.card.copyResume",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card'",
+          "group": "2_copy@3"
+        },
+        {
+          "command": "giardinoRosa.card.openTranscript",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card'",
+          "group": "3_open@1"
+        },
+        {
+          "command": "giardinoRosa.card.revealFolder",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card'",
+          "group": "3_open@2"
+        },
+        {
+          "command": "giardinoRosa.card.compact",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionKind == 'waiting'",
+          "group": "4_session@1"
+        },
+        {
+          "command": "giardinoRosa.card.resume",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionKind == 'dead'",
+          "group": "4_session@2"
+        },
+        {
+          "command": "giardinoRosa.card.close",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionKind != 'dead'",
+          "group": "9_close@1"
+        },
+        {
+          "command": "giardinoRosa.card.closeWithTerminal",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionKind != 'dead'",
+          "group": "9_close@2"
+        },
+        {
+          "command": "giardinoRosa.card.closeTerminal",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionKind == 'dead'",
+          "group": "9_close@3"
+        },
+        {
+          "command": "giardinoRosa.newSession",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'list'",
+          "group": "1_list@1"
+        },
+        {
+          "command": "giardinoRosa.refresh",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'list'",
+          "group": "1_list@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "giardinoRosa.card.focus",
+          "when": "false"
+        },
+        {
+          "command": "giardinoRosa.card.copyContext",
+          "when": "false"
+        },
+        {
+          "command": "giardinoRosa.card.copyId",
+          "when": "false"
+        },
+        {
+          "command": "giardinoRosa.card.copyResume",
+          "when": "false"
+        },
+        {
+          "command": "giardinoRosa.card.openTranscript",
+          "when": "false"
+        },
+        {
+          "command": "giardinoRosa.card.revealFolder",
+          "when": "false"
+        },
+        {
+          "command": "giardinoRosa.card.compact",
+          "when": "false"
+        },
+        {
+          "command": "giardinoRosa.card.resume",
+          "when": "false"
+        },
+        {
+          "command": "giardinoRosa.card.close",
+          "when": "false"
+        },
+        {
+          "command": "giardinoRosa.card.closeWithTerminal",
+          "when": "false"
+        },
+        {
+          "command": "giardinoRosa.card.closeTerminal",
+          "when": "false"
         }
       ]
     },

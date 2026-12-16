@@ -1,12 +1,32 @@
 /* Sessions view. Every color comes from the active theme. */
 
 :root {
-  --gap: 10px;
-  --radius: 8px;
+  --gap: 12px;
+  --radius: 14px;
   --muted: var(--vscode-descriptionForeground);
   --surface: color-mix(in srgb, var(--vscode-foreground) 4%, var(--vscode-sideBar-background, transparent));
   --surface-hover: color-mix(in srgb, var(--vscode-foreground) 7%, var(--vscode-sideBar-background, transparent));
   --line: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+
+  /* Glass. The sidebar behind the cards is a flat color, so a backdrop blur shows nothing:
+     the glass comes from a translucent gradient, a light rim on the top edge, a sheen and a soft shadow. */
+  --glass-hi: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
+  --glass-lo: color-mix(in srgb, var(--vscode-foreground) 2.5%, transparent);
+  --glass-edge: color-mix(in srgb, var(--vscode-foreground) 13%, transparent);
+  --glass-rim: rgba(255, 255, 255, 0.14);
+  --glass-sheen: rgba(255, 255, 255, 0.07);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), 0 8px 22px -10px rgba(0, 0, 0, 0.45);
+  --glass-shadow-hover: 0 2px 4px rgba(0, 0, 0, 0.2), 0 14px 30px -12px rgba(0, 0, 0, 0.55);
+}
+/* Light themes: a stronger rim and lighter shadows, or the glass reads as grey. */
+body.vscode-light {
+  --glass-hi: rgba(255, 255, 255, 0.75);
+  --glass-lo: rgba(255, 255, 255, 0.35);
+  --glass-edge: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+  --glass-rim: rgba(255, 255, 255, 0.95);
+  --glass-sheen: rgba(255, 255, 255, 0.45);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 20px -10px rgba(0, 0, 0, 0.18);
+  --glass-shadow-hover: 0 2px 4px rgba(0, 0, 0, 0.08), 0 14px 28px -12px rgba(0, 0, 0, 0.26);
 }
 
 [hidden] {
@@ -15,6 +35,8 @@
 
 body {
   margin: 0;
+  min-height: 100vh; /* right-click on the empty part of the view opens the list menu */
+  box-sizing: border-box;
   padding: 10px 12px 16px;
   font-family: var(--vscode-font-family);
   font-size: var(--vscode-font-size);
@@ -33,37 +55,60 @@ body {
   --accent: var(--vscode-charts-blue);
   --tint: color-mix(in srgb, var(--accent) 16%, transparent);
   --ink: color-mix(in srgb, var(--accent) 78%, var(--vscode-foreground));
+  --glass-tint: color-mix(in srgb, var(--accent) 9%, transparent);
+  --rim: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px color-mix(in srgb, var(--glass-rim) 30%, transparent);
   position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 9px;
-  padding: 12px 12px 11px 15px;
-  border: 1px solid var(--line);
+  padding: 13px 13px 12px 16px;
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
-  background: var(--surface);
+  /* Light from the top left, a touch of the state color at the bottom right. */
+  background: linear-gradient(150deg, var(--glass-hi) 0%, var(--glass-lo) 55%, var(--glass-tint) 100%);
+  box-shadow: var(--rim), var(--glass-shadow);
   cursor: pointer;
   overflow: hidden;
   outline: none;
-  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+  transition: background 0.2s, border-color 0.2s, box-shadow 0.2s, transform 0.2s;
 }
+/* State glow on the left edge: solid at the top, fades out downwards. */
 .card::before {
   content: '';
   position: absolute;
-  inset: 0 auto 0 0;
+  top: 12px;
+  bottom: 12px;
+  left: 0;
   width: 3px;
-  background: var(--accent);
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(to bottom, var(--accent), color-mix(in srgb, var(--accent) 0%, transparent));
+  box-shadow: 0 0 10px 0 color-mix(in srgb, var(--accent) 55%, transparent);
+}
+/* Sheen: a soft reflection on the top part of the glass. */
+.card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: radial-gradient(130% 70% at 10% -10%, var(--glass-sheen), transparent 60%);
+  pointer-events: none;
 }
 .card:hover {
-  background: var(--surface-hover);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  --glass-tint: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--glass-edge));
+  box-shadow: var(--rim), var(--glass-shadow-hover);
+  transform: translateY(-1px);
 }
 .card:focus-visible {
   border-color: var(--vscode-focusBorder);
-  box-shadow: 0 0 0 1px var(--vscode-focusBorder);
+  box-shadow: var(--rim), 0 0 0 1px var(--vscode-focusBorder), var(--glass-shadow);
 }
 .card.active {
-  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  box-shadow: var(--rim), 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent),
+    0 0 18px -4px color-mix(in srgb, var(--accent) 45%, transparent), var(--glass-shadow);
 }
 .card.enter {
   animation: enter 0.25s ease-out;
@@ -112,38 +157,7 @@ body {
   font-variant-numeric: tabular-nums;
   color: var(--ink);
   background: var(--tint);
-}
-
-/* Close button: shows on hover or keyboard focus of the card */
-
-.close {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin: -3px -4px -3px 0;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  color: var(--muted);
-  background: transparent;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.15s, background 0.15s;
-}
-.card:hover .close,
-.card:focus-within .close,
-.card.dead .close { opacity: 1; }
-.close:hover {
-  color: var(--vscode-foreground);
-  background: var(--vscode-toolbar-hoverBackground, var(--line));
-}
-.close:focus-visible {
-  opacity: 1;
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: -1px;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-rim) 60%, transparent);
 }
 
 /* State pill */
@@ -159,6 +173,8 @@ body {
   font-weight: 600;
   color: var(--ink);
   background: var(--tint);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-rim) 60%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .duration {
   font-weight: 400;
@@ -249,7 +265,7 @@ body {
   flex-wrap: wrap;
   gap: 5px;
   padding-top: 8px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
 }
 .meta:not(:has(.chip:not([hidden]))) { display: none; }
 .chip {
@@ -257,11 +273,13 @@ body {
   align-items: center;
   gap: 4px;
   max-width: 100%;
-  padding: 1px 7px;
-  border-radius: 4px;
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
+  border-radius: 999px;
   font-size: 0.85em;
   color: var(--muted);
-  background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent);
+  background: linear-gradient(180deg, var(--glass-hi), var(--glass-lo));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-rim) 70%, transparent);
 }
 .chip .v {
   white-space: nowrap;
@@ -299,15 +317,29 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 14px;
-  border: none;
-  border-radius: 2px;
+  padding: 6px 16px;
+  border: 1px solid color-mix(in srgb, var(--vscode-button-background) 60%, var(--glass-rim));
+  border-radius: 999px;
   font: inherit;
   color: var(--vscode-button-foreground);
-  background: var(--vscode-button-background);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--vscode-button-background) 80%, white),
+    color-mix(in srgb, var(--vscode-button-background) 88%, transparent)
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), var(--glass-shadow);
   cursor: pointer;
+  transition: box-shadow 0.2s, transform 0.2s, background 0.2s;
 }
-.empty .new:hover { background: var(--vscode-button-hoverBackground); }
+.empty .new:hover {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--vscode-button-hoverBackground) 75%, white),
+    var(--vscode-button-hoverBackground)
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), var(--glass-shadow-hover);
+  transform: translateY(-1px);
+}
 .empty .new:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .empty .rose {
   width: 40px;
@@ -325,6 +357,52 @@ body {
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .card, .fill, .close { transition: none; }
+  .card, .fill, .empty .new { transition: none; }
+  .card:hover, .empty .new:hover { transform: none; }
   .card.enter, .dot { animation: none !important; }
+}
+
+/* No glass where it hurts legibility: flat surfaces when transparency is reduced,
+   and solid borders with plain backgrounds in high contrast themes. */
+@media (prefers-reduced-transparency: reduce) {
+  .card { background: var(--surface); }
+  .card:hover { background: var(--surface-hover); }
+  .card::after { display: none; }
+  .chip { background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent); }
+}
+body.vscode-high-contrast .card,
+body.vscode-high-contrast-light .card {
+  background: transparent;
+  border-color: var(--vscode-contrastBorder);
+  box-shadow: none;
+  transform: none;
+}
+body.vscode-high-contrast .card::after,
+body.vscode-high-contrast-light .card::after { display: none; }
+body.vscode-high-contrast .card::before,
+body.vscode-high-contrast-light .card::before { box-shadow: none; background: var(--accent); }
+body.vscode-high-contrast .card:hover,
+body.vscode-high-contrast-light .card:hover,
+body.vscode-high-contrast .card.active,
+body.vscode-high-contrast-light .card.active {
+  border-color: var(--vscode-contrastActiveBorder);
+  box-shadow: none;
+}
+body.vscode-high-contrast .card:focus-visible,
+body.vscode-high-contrast-light .card:focus-visible {
+  outline: 1px dashed var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+body.vscode-high-contrast :is(.chip, .state, .agents),
+body.vscode-high-contrast-light :is(.chip, .state, .agents) {
+  background: transparent;
+  border: 1px solid var(--vscode-contrastBorder);
+  box-shadow: none;
+}
+body.vscode-high-contrast .empty .new,
+body.vscode-high-contrast-light .empty .new {
+  background: var(--vscode-button-background);
+  border-color: var(--vscode-contrastBorder);
+  box-shadow: none;
+  transform: none;
 }

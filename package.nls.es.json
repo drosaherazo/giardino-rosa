@@ -10,5 +10,16 @@
   "config.notifications": "Cuándo mostrar un aviso de una sesión de Claude Code de esta ventana. No hay aviso si la ventana tiene el foco y la terminal de la sesión es la activa.",
   "config.notifications.all": "Cuando una sesión termina un turno y te espera, y cuando pide permiso.",
   "config.notifications.permission": "Solo cuando una sesión pide permiso.",
-  "config.notifications.off": "Nunca."
+  "config.notifications.off": "Nunca.",
+  "command.card.focus": "Ir a la terminal",
+  "command.card.copyContext": "Copiar contexto compacto",
+  "command.card.copyId": "Copiar ID de sesión",
+  "command.card.copyResume": "Copiar comando para reanudar",
+  "command.card.openTranscript": "Abrir transcript",
+  "command.card.revealFolder": "Mostrar carpeta en el explorador de archivos",
+  "command.card.compact": "Enviar /compact",
+  "command.card.resume": "Reanudar en esta terminal",
+  "command.card.close": "Cerrar sesión",
+  "command.card.closeWithTerminal": "Cerrar sesión y terminal",
+  "command.card.closeTerminal": "Cerrar terminal"
 }

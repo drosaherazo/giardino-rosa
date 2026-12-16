@@ -10,5 +10,16 @@
   "config.notifications": "When to show a notification for a Claude Code session of this window. There is no notification when the window has focus and the session's terminal is the active one.",
   "config.notifications.all": "When a session finishes a turn and waits for you, and when it needs permission.",
   "config.notifications.permission": "Only when a session needs permission.",
-  "config.notifications.off": "Never."
+  "config.notifications.off": "Never.",
+  "command.card.focus": "Go to terminal",
+  "command.card.copyContext": "Copy compact context",
+  "command.card.copyId": "Copy session ID",
+  "command.card.copyResume": "Copy resume command",
+  "command.card.openTranscript": "Open transcript",
+  "command.card.revealFolder": "Reveal folder in file manager",
+  "command.card.compact": "Send /compact",
+  "command.card.resume": "Resume in this terminal",
+  "command.card.close": "Close session",
+  "command.card.closeWithTerminal": "Close session and terminal",
+  "command.card.closeTerminal": "Close terminal"
 }

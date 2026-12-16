@@ -101,13 +101,37 @@ function projectSlug(cwd) {
   return String(cwd).replace(/[^a-zA-Z0-9]/g, '-');
 }
 
+function transcriptPath(session) {
+  return path.join(PROJECTS_DIR, projectSlug(session.cwd), `${session.sessionId}.jsonl`);
+}
+
+// Name on the card: the session name, else the folder, else the start of the id.
+function sessionName(s) {
+  return s.name || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
+}
+
+function stateLabelOf(kind) {
+  return {
+    working: vscode.l10n.t('Working'),
+    waiting: vscode.l10n.t('Waiting for you'),
+    permission: vscode.l10n.t('Needs permission'),
+    dead: vscode.l10n.t('Process down'),
+  }[kind];
+}
+
 function clip(text) {
   const t = String(text).replace(/\s+/g, ' ').trim();
   return t.length > TEXT_MAX ? t.slice(0, TEXT_MAX - 1) + '…' : t;
 }
 
-// Text the person typed; '' for tool results, command output and injected context.
+// Text the person typed, clipped for the card; '' for tool results, command output and injected context.
 function promptText(content) {
+  const text = promptRaw(content);
+  return text ? clip(text) : '';
+}
+
+// The same text, whole.
+function promptRaw(content) {
   let text = '';
   if (typeof content === 'string') text = content;
   else if (Array.isArray(content)) {
@@ -119,7 +143,7 @@ function promptText(content) {
   }
   text = text.trim();
   if (!text || text.startsWith('<')) return '';
-  return clip(text);
+  return text;
 }
 
 // Last paragraph of a reply, light markdown removed: usually the question for the person.
@@ -428,12 +452,203 @@ function killTree(pid) {
   });
 }
 
-// Confirm, then close the session; optionally its terminal too.
-async function closeSession(model, id) {
+// The last requests and the last reply, whole, for the compact context. Reads the last 2 MB.
+const HISTORY_PROMPTS = 3;
+const HISTORY_PROMPT_MAX = 1500;
+const HISTORY_REPLY_MAX = 4000;
+function readHistory(file) {
+  const out = { prompts: [], reply: '' };
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, 2 * 1024 * 1024);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString('utf8').split('\n');
+    let replyId; // message id of the last reply: one reply can span several lines
+    let replyDone = false;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      const isUser = line.includes('"type":"user"') && !line.includes('"tool_result"');
+      const isAssistant = !replyDone && line.includes('"type":"assistant"');
+      if (!isUser && !isAssistant) continue;
+      let j;
+      try {
+        j = JSON.parse(line);
+      } catch {
+        continue; // partial first line
+      }
+      if (!j || j.isSidechain || !j.message) continue;
+      if (j.type === 'user' && !j.isMeta) {
+        const text = promptRaw(j.message.content);
+        if (text) out.prompts.unshift(text);
+        if (replyId) replyDone = true; // a request before the reply: the reply is complete
+      } else if (j.type === 'assistant' && !replyDone && Array.isArray(j.message.content)) {
+        const text = j.message.content
+          .filter((b) => b && b.type === 'text' && b.text && b.text.trim())
+          .map((b) => b.text.trim())
+          .join('\n\n');
+        if (!text) {
+          if (replyId && j.message.id !== replyId) replyDone = true;
+          continue;
+        }
+        if (!replyId) replyId = j.message.id || '-';
+        if (j.message.id && j.message.id !== replyId) replyDone = true;
+        else out.reply = out.reply ? `${text}\n\n${out.reply}` : text;
+      }
+      if (out.prompts.length >= HISTORY_PROMPTS && replyDone) break;
+    }
+  } catch {
+    // no transcript
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  out.prompts = out.prompts.slice(-HISTORY_PROMPTS);
+  return out;
+}
+
+function cut(text, max) {
+  const t = String(text).trim();
+  return t.length > max ? t.slice(0, max - 1) + '…' : t;
+}
+
+// Markdown summary of a session, to paste in another session, a chat or a ticket. Local data only.
+function compactContext(it) {
+  const s = it.session;
+  const info = it.info || {};
+  const history = readHistory(transcriptPath(s));
+  const state = stateLabelOf(it.kind);
+  const since =
+    it.kind === 'dead' ? '' : ` (${formatDuration(Date.now() - (s.statusUpdatedAt || s.updatedAt || s.startedAt || Date.now()))})`;
+  const lines = [`## ${sessionName(s)}`, '', `- ${vscode.l10n.t('State')}: ${state}${since}`];
+  if (s.cwd) lines.push(`- ${vscode.l10n.t('Folder')}: \`${s.cwd}\``);
+  if (info.branch) lines.push(`- ${vscode.l10n.t('Branch')}: \`${info.branch}\``);
+  const model = modelName(info.model);
+  const ctx = it.context
+    ? `${it.context.exact ? '' : '~'}${Math.round(it.context.pct)}%` +
+      (formatWindow(it.context.window) ? ` / ${formatWindow(it.context.window)}` : '')
+    : '';
+  const tech = [model && `${vscode.l10n.t('Model')}: ${model}`, ctx && `${vscode.l10n.t('Context used')}: ${ctx}`];
+  if (tech.some(Boolean)) lines.push(`- ${tech.filter(Boolean).join(' · ')}`);
+  lines.push(`- ${vscode.l10n.t('Resume')}: \`claude --resume ${s.sessionId}\``);
+
+  if (history.prompts.length) {
+    lines.push('', `### ${vscode.l10n.t('Last requests')}`, '');
+    history.prompts.forEach((p, n) => {
+      const body = cut(p, HISTORY_PROMPT_MAX).replace(/\n/g, '\n   ');
+      lines.push(`${n + 1}. ${body}`);
+    });
+  }
+  if (history.reply) {
+    lines.push('', `### ${vscode.l10n.t('Last reply')}`, '', cut(history.reply, HISTORY_REPLY_MAX));
+  }
+  return lines.join('\n') + '\n';
+}
+
+// Types text into the session's terminal and submits it. Text and Enter go in two writes:
+// Claude Code reads one fast write with a line break as a paste and does not submit it.
+function typeInTerminal(terminal, text) {
+  terminal.show(false);
+  terminal.sendText(text, false);
+  setTimeout(() => terminal.sendText('\r', false), 150);
+}
+
+// Commands of the card context menu.
+// The menu is the native VS Code menu, not HTML in the webview: package.json declares it under
+// menus["webview/context"], and each card carries a data-vscode-context attribute (see cardOf).
+// So it looks like every other VS Code menu, follows the theme and works with the keyboard
+// (Shift+F10 or the menu key on a focused card). VS Code passes the card's context object as the argument.
+function registerCardCommands(context, model) {
+  const card = (fn) => (ctx) => {
+    const it = ctx && model.find(ctx.sessionId);
+    if (it) return fn(it);
+  };
+  const copied = (what) => vscode.window.setStatusBarMessage(`$(check) ${what}`, 2500);
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.focus',
+      card((it) => it.terminal && it.terminal.show(false))
+    ),
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.copyContext',
+      card(async (it) => {
+        await vscode.env.clipboard.writeText(compactContext(it));
+        copied(vscode.l10n.t('Compact context copied'));
+      })
+    ),
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.copyId',
+      card(async (it) => {
+        await vscode.env.clipboard.writeText(it.session.sessionId);
+        copied(vscode.l10n.t('Session ID copied'));
+      })
+    ),
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.copyResume',
+      card(async (it) => {
+        await vscode.env.clipboard.writeText(`claude --resume ${it.session.sessionId}`);
+        copied(vscode.l10n.t('Resume command copied'));
+      })
+    ),
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.openTranscript',
+      card(async (it) => {
+        const file = transcriptPath(it.session);
+        if (!fs.existsSync(file)) {
+          vscode.window.showWarningMessage(vscode.l10n.t('The session has no transcript yet.'));
+          return;
+        }
+        await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
+      })
+    ),
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.revealFolder',
+      card((it) => it.session.cwd && vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(it.session.cwd)))
+    ),
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.compact',
+      card((it) => {
+        // The menu can be open for a while: check the state again now.
+        if (it.kind !== 'waiting' || !it.terminal) {
+          vscode.window.showInformationMessage(
+            vscode.l10n.t('The session "{0}" is not waiting for you now. Try again when it is.', sessionName(it.session))
+          );
+          return;
+        }
+        typeInTerminal(it.terminal, '/compact');
+      })
+    ),
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.resume',
+      card((it) => {
+        if (it.alive || !it.terminal) return;
+        typeInTerminal(it.terminal, `claude --resume ${it.session.sessionId}`);
+      })
+    ),
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.close',
+      card((it) => closeSession(model, it.session.sessionId, false))
+    ),
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.closeWithTerminal',
+      card((it) => closeSession(model, it.session.sessionId, true))
+    ),
+    vscode.commands.registerCommand(
+      'giardinoRosa.card.closeTerminal',
+      card((it) => closeSession(model, it.session.sessionId, true))
+    )
+  );
+}
+
+// Confirm, then close the session; with withTerminal, its terminal too.
+// A session whose process is down only has its terminal to close.
+async function closeSession(model, id, withTerminal) {
   const it = model.find(id);
   if (!it) return;
   const s = it.session;
-  const name = s.name || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
+  const name = sessionName(s);
 
   if (!it.alive) {
     const closeTerminal = vscode.l10n.t('Close terminal');
@@ -446,8 +661,7 @@ async function closeSession(model, id) {
     return;
   }
 
-  const close = vscode.l10n.t('Close session');
-  const closeAll = vscode.l10n.t('Close session and terminal');
+  const action = withTerminal ? vscode.l10n.t('Close session and terminal') : vscode.l10n.t('Close session');
   const resume = vscode.l10n.t('To open it again later: claude --resume {0}', s.sessionId);
   const detail =
     it.kind === 'working'
@@ -456,12 +670,11 @@ async function closeSession(model, id) {
   const pick = await vscode.window.showWarningMessage(
     vscode.l10n.t('Close the session "{0}"?', name),
     { modal: true, detail },
-    close,
-    closeAll
+    action
   );
-  if (!pick) return;
+  if (pick !== action) return;
   await killTree(s.pid);
-  if (pick === closeAll && it.terminal) it.terminal.dispose();
+  if (withTerminal && it.terminal) it.terminal.dispose();
   model.reload();
 }
 
@@ -495,9 +708,17 @@ class SessionsModel {
     } catch {
       // folder missing: no sessions
     }
-    const sessions = files
+    const all = files
       .map((f) => readJson(path.join(SESSIONS_DIR, f)))
       .filter((s) => s && typeof s.pid === 'number' && s.sessionId);
+    // A killed process leaves its registry file behind. After "Resume" the same session id
+    // shows twice: keep the live one.
+    const byId = new Map();
+    for (const s of all) {
+      const prev = byId.get(s.sessionId);
+      if (!prev || (!isAlive(prev.pid) && isAlive(s.pid))) byId.set(s.sessionId, s);
+    }
+    const sessions = [...byId.values()];
 
     await this._mapTerminals(sessions.map((s) => s.pid));
 
@@ -552,9 +773,7 @@ class SessionsModel {
       if (fresh) it.session = fresh;
       it.alive = isAlive(it.session.pid);
       it.kind = kindOf(it.session.status, it.alive);
-      it.info = transcriptInfo(
-        path.join(PROJECTS_DIR, projectSlug(it.session.cwd), `${it.session.sessionId}.jsonl`)
-      );
+      it.info = transcriptInfo(transcriptPath(it.session));
       it.context = contextPercent(it.session, it.info);
       it.agents = activeAgents(it.session);
     }
@@ -591,14 +810,8 @@ function cardOf(it) {
   const s = it.session;
   const info = it.info || {};
   const now = Date.now();
-  const name = s.name || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
-
-  const stateLabel = {
-    working: vscode.l10n.t('Working'),
-    waiting: vscode.l10n.t('Waiting for you'),
-    permission: vscode.l10n.t('Needs permission'),
-    dead: vscode.l10n.t('Process down'),
-  }[it.kind];
+  const name = sessionName(s);
+  const stateLabel = stateLabelOf(it.kind);
 
   // Working: the step in progress. Waiting: the end of the last reply. Permission: the tool that asks.
   let activity;
@@ -623,9 +836,8 @@ function cardOf(it) {
     s.cwd,
     `PID ${s.pid} · ${it.alive ? vscode.l10n.t('alive') : vscode.l10n.t('not running')}`,
     s.version ? `Claude Code ${s.version}` : '',
-    vscode.l10n.t('Click to focus its terminal'),
+    vscode.l10n.t('Click: go to its terminal · Right-click: more actions'),
   ];
-  const closeTitle = it.alive ? vscode.l10n.t('Close session') : vscode.l10n.t('Close terminal');
 
   return {
     id: s.sessionId,
@@ -647,7 +859,14 @@ function cardOf(it) {
     age: s.startedAt ? formatAge(now - s.startedAt) : '',
     ageTitle: vscode.l10n.t('Running for'),
     active: vscode.window.activeTerminal === it.terminal,
-    closeTitle,
+    // Context of the native menu (webview/context in package.json): its `when` clauses read these keys,
+    // and VS Code passes the object to the command.
+    menu: JSON.stringify({
+      webviewSection: 'card',
+      sessionId: s.sessionId,
+      sessionKind: it.kind,
+      preventDefaultContextMenuItems: true,
+    }),
   };
 }
 
@@ -670,7 +889,6 @@ class SessionsView {
         const it = this.model.find(msg.id);
         if (it && it.terminal) it.terminal.show(false);
       }
-      if (msg.type === 'close') closeSession(this.model, msg.id);
       if (msg.type === 'new') vscode.commands.executeCommand('giardinoRosa.newSession');
     });
     view.onDidChangeVisibility(() => this.post());
@@ -706,7 +924,7 @@ class SessionsView {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="${css}">
 </head>
-<body>
+<body data-vscode-context='{"webviewSection":"list","preventDefaultContextMenuItems":true}'>
   <main id="list" class="list" aria-live="polite"></main>
   <div id="empty" class="empty" hidden></div>
   <script nonce="${nonce}" src="${js}"></script>
@@ -725,8 +943,7 @@ function notifyChange({ item, from, to }) {
   // You already look at it: the window has focus and its terminal is the active one.
   if (vscode.window.state.focused && vscode.window.activeTerminal === item.terminal) return;
 
-  const s = item.session;
-  const name = s.name || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
+  const name = sessionName(item.session);
   const info = item.info || {};
   const go = vscode.l10n.t('Go to terminal');
   let message;
@@ -754,6 +971,7 @@ function activate(context) {
     view.post();
   });
   model.onDidChangeKind(notifyChange);
+  registerCardCommands(context, model);
 
   // Debounced full reload when files or terminals change.
   let reloadTimer;
@@ -767,7 +985,7 @@ function activate(context) {
       model.procTableAt = 0;
       return model.reload();
     }),
-    vscode.commands.registerCommand('giardinoRosa.newSession', newSession),
+    vscode.commands.registerCommand('giardinoRosa.newSession', () => newSession()),
     vscode.window.onDidOpenTerminal(scheduleReload),
     vscode.window.onDidCloseTerminal(scheduleReload),
     vscode.window.onDidChangeActiveTerminal(() => view.post())

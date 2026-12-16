@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- Right-click a card, or press Shift+F10 on it, to open a native VS Code menu: go to the terminal, copy a compact context of the session (Markdown), copy the session ID or the resume command, open the transcript, reveal the folder, send `/compact`, resume a session whose process is down, and close the session or its terminal. The menu shows only the actions that apply to the state of the session.
+- Right-click the empty part of the view for **New agent session** and **Refresh sessions**.
+- The **×** button of the cards is gone: close a session from the card menu.
+- The cards have a glass look, with a glow of the state color on the left edge. High contrast themes keep flat cards with solid borders.
+- When a killed session is resumed, its card shows once.
+
 ## 0.4.0
 
 - Notifications when a session finishes a turn and waits for you, or needs permission, with a button to go to its terminal. The `giardinoRosa.notifications` setting selects `all`, `permission` or `off`.
