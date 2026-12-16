@@ -7,7 +7,8 @@
 - The branch comes from git in the session folder, for every service, not from the Claude Code transcript.
 - A session whose process is down keeps its last values. An Antigravity card now stays, as "process down", when `agy` exits.
 - **Copy compact context** lists the same components in the same order for every service; an unavailable value is "— (reason)".
-- The README defines a **supported service**: one that gives every required component. Claude Code is fully supported; Antigravity is not yet, because it does not tell "needs permission" from "waiting for you".
+- An Antigravity card shows **needs permission**, and the tool that asks, when the session waits for an approval. The notification, the stalled state and the card menu treat it as for Claude Code.
+- The README defines a **supported service**: one that gives every required component. Claude Code and Antigravity are both fully supported.
 - **Antigravity CLI** sessions (`agy`) show as cards, next to the Claude Code ones. A card shows the state (working, waiting for you, stalled, process down), the conversation title or the summary that Antigravity writes, the model, the folder and the age. The logo of the service (Claude Code or Antigravity) is next to the name of each card.
 - The card menu of an Antigravity session copies its conversation ID and its resume command (`agy --conversation <id>`), and resumes it when the process is down. **Open transcript** and **Send /compact** are for Claude Code only.
 - The launcher finds the Antigravity CLI on `PATH`: new session, or continue the last one (`antigravity` and `antigravity-continue` for `giardinoRosa.defaultAgent`).
