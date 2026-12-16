@@ -2,7 +2,7 @@
   "name": "giardino-rosa",
   "displayName": "Giardino Rosa",
   "description": "%description%",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "giardino",
   "license": "MIT",
   "engines": {

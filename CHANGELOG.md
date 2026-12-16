@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 - New state **Stalled**: a session that waits for your reply or for a permission for 10 minutes or more. Its card gets its own color and dims; the label tells if it waits for a permission. The `giardinoRosa.stalledAfterMinutes` setting changes the minutes; `0` turns it off. There is no notification when a session becomes stalled.
 - **Changed default**: the cards now stay in the order in which the sessions started, and a resumed session keeps its place. To get the old order by state back, set `giardinoRosa.cardOrder` to `dynamic`; stalled sessions then show first.
