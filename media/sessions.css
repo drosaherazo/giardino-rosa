@@ -239,7 +239,17 @@ body {
 }
 .duration:empty { display: none; }
 
-/* Last request and current activity */
+/* Recap, last request and current activity: Compact text, the original in the tooltip */
+
+.recap {
+  margin: 0;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
 
 .prompt {
   margin: 0;
@@ -248,7 +258,7 @@ body {
   color: var(--muted);
   line-height: 1.4;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;

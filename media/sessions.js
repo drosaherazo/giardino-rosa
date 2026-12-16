@@ -34,6 +34,7 @@
       <span class="agents" hidden>${svg('agents')}<span class="agents-n"></span></span>
     </div>
     <div class="state"><span class="state-label"></span><span class="duration"></span></div>
+    <p class="recap" hidden></p>
     <p class="prompt" hidden></p>
     <div class="activity" hidden>
       <span class="act-ico act-tool">${svg('tool')}</span>
@@ -112,11 +113,17 @@
     setText(prompt, it.prompt);
     setAttr(prompt, 'title', it.promptTitle);
 
+    const recap = q(el, '.recap');
+    show(recap, !!it.recap);
+    setText(recap, it.recap ? it.recap.text : '');
+    setAttr(recap, 'title', it.recap ? it.recap.title : '');
+
     const act = q(el, '.activity');
     const a = it.activity;
     show(act, !!(a && (a.title || a.detail)));
     if (a) {
       setAttr(act, 'class', `activity ${a.type}`);
+      setAttr(act, 'title', a.tip || '');
       setText(q(act, '.act-title'), a.title || '');
       setText(q(act, '.act-detail'), a.detail || '');
     }
