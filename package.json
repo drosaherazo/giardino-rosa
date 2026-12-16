@@ -2,7 +2,7 @@
   "name": "giardino-rosa",
   "displayName": "Giardino Rosa",
   "description": "%description%",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "giardino",
   "license": "MIT",
   "engines": {
@@ -37,25 +37,16 @@
         {
           "id": "giardinoRosa.sessions",
           "name": "%view.sessions%",
-          "icon": "media/rose.svg"
+          "icon": "media/rose.svg",
+          "type": "webview"
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "giardinoRosa.sessions",
-        "contents": "%view.empty%"
-      }
-    ],
     "commands": [
       {
         "command": "giardinoRosa.refresh",
         "title": "%command.refresh%",
         "icon": "$(refresh)"
-      },
-      {
-        "command": "giardinoRosa.focus",
-        "title": "%command.focus%"
       }
     ],
     "menus": {
@@ -64,12 +55,6 @@
           "command": "giardinoRosa.refresh",
           "when": "view == giardinoRosa.sessions",
           "group": "navigation"
-        }
-      ],
-      "commandPalette": [
-        {
-          "command": "giardinoRosa.focus",
-          "when": "false"
         }
       ]
     }

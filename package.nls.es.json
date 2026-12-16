@@ -1,7 +1,5 @@
 {
-  "description": "Una línea por cada sesión de Claude Code de esta ventana: estado, contexto usado, tiempo de espera y estado del proceso. Haz clic para ir a su terminal.",
+  "description": "Una tarjeta por cada sesión de Claude Code de esta ventana: estado, última petición, paso en curso, contexto usado, modelo, rama y estado del proceso. Haz clic en una tarjeta para ir a su terminal.",
   "view.sessions": "Sesiones",
-  "view.empty": "No hay sesiones de Claude Code en las terminales de esta ventana.",
-  "command.refresh": "Actualizar sesiones",
-  "command.focus": "Ir a la terminal de la sesión"
+  "command.refresh": "Actualizar sesiones"
 }

@@ -1,8 +1,8 @@
-// Giardino Rosa: one line per live Claude Code session in this VS Code window.
+// Giardino Rosa: one card per live Claude Code session in this VS Code window.
 // Data sources (all local, read-only except where noted):
 //   ~/.claude/sessions/<pid>.json             live session registry (status, name, times)
 //   ~/.claude/state/giardino-rosa/<id>.json   exact context % copied by the status line script
-//   ~/.claude/projects/<slug>/<id>.jsonl      transcript, fallback for the context %
+//   ~/.claude/projects/<slug>/<id>.jsonl      transcript: model, branch, last request, last activity, context % fallback
 //   ~/.claude/projects/<slug>/<id>/subagents  subagent transcripts, for the active agent count
 'use strict';
 
@@ -10,6 +10,7 @@ const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { execFile } = require('child_process');
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
@@ -20,6 +21,7 @@ const PROJECTS_DIR = path.join(CLAUDE_DIR, 'projects');
 const TICK_MS = 1000; // redraw timers
 const PROC_TABLE_TTL_MS = 30000; // re-read the process tree at most this often unless pids change
 const AGENT_ACTIVE_MS = 30000; // a subagent transcript written this recently counts as active
+const TEXT_MAX = 280; // longest request or reply text sent to the card
 
 // Order in the list: what needs you first.
 const RANK = { permission: 0, waiting: 1, working: 2, dead: 3 };
@@ -59,13 +61,87 @@ function formatDuration(ms) {
   return `${s}s`;
 }
 
+// Minutes resolution, for the session age.
+function formatAge(ms) {
+  const m = Math.max(0, Math.floor(ms / 60000));
+  if (m < 1) return '<1m';
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+function formatWindow(tokens) {
+  if (!tokens) return '';
+  return tokens >= 1000000 ? `${+(tokens / 1000000).toFixed(1)}M` : `${Math.round(tokens / 1000)}k`;
+}
+
+// claude-opus-5-5 -> Opus 5.5; anything else unchanged.
+function modelName(model) {
+  const m = /claude-([a-z]+)-(\d+)(?:-(\d+))?/i.exec(model || '');
+  if (!m) return model || '';
+  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? '.' + m[3] : ''}`;
+}
+
 function projectSlug(cwd) {
   return String(cwd).replace(/[^a-zA-Z0-9]/g, '-');
 }
 
-// Last main-thread usage in the transcript -> tokens in context. Cached by file mtime.
+function clip(text) {
+  const t = String(text).replace(/\s+/g, ' ').trim();
+  return t.length > TEXT_MAX ? t.slice(0, TEXT_MAX - 1) + '…' : t;
+}
+
+// Text the person typed; '' for tool results, command output and injected context.
+function promptText(content) {
+  let text = '';
+  if (typeof content === 'string') text = content;
+  else if (Array.isArray(content)) {
+    if (content.some((b) => b && b.type === 'tool_result')) return '';
+    text = content
+      .filter((b) => b && b.type === 'text')
+      .map((b) => b.text)
+      .join(' ');
+  }
+  text = text.trim();
+  if (!text || text.startsWith('<')) return '';
+  return clip(text);
+}
+
+// Last paragraph of a reply, light markdown removed: usually the question for the person.
+function replyText(text) {
+  const paras = String(text)
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const last = paras[paras.length - 1] || '';
+  return clip(last.replace(/[*_`#>]+/g, '').replace(/^\s*[-•]\s+/gm, ''));
+}
+
+function toolLabel(name) {
+  const parts = String(name).split('__'); // mcp__server__tool -> tool
+  return parts[parts.length - 1];
+}
+
+function toolDetail(input) {
+  const i = input || {};
+  const d =
+    i.description ||
+    (i.file_path && path.basename(i.file_path)) ||
+    (i.notebook_path && path.basename(i.notebook_path)) ||
+    i.pattern ||
+    i.query ||
+    i.url ||
+    i.skill ||
+    i.subject ||
+    i.command ||
+    i.prompt ||
+    '';
+  const t = String(d).replace(/\s+/g, ' ').trim();
+  return t.length > 90 ? t.slice(0, 89) + '…' : t;
+}
+
+// What the transcript tail says about the session. Cached by file mtime.
 const transcriptCache = new Map();
-function contextFromTranscript(file) {
+function transcriptInfo(file) {
   let mtime;
   try {
     mtime = fs.statSync(file).mtimeMs;
@@ -79,9 +155,11 @@ function contextFromTranscript(file) {
   return value;
 }
 
-// Reads only the last 512 KB.
+// Reads only the last 512 KB, newest line first, and stops when every field is found.
+// Only lines that can hold a missing field are parsed.
 function readTranscriptTail(file) {
   let fd;
+  const out = {};
   try {
     fd = fs.openSync(file, 'r');
     const size = fs.fstatSync(fd).size;
@@ -91,25 +169,80 @@ function readTranscriptTail(file) {
     const lines = buf.toString('utf8').split('\n');
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i];
-      if (!line.includes('"usage"')) continue;
-      let j;
-      try {
-        j = JSON.parse(line);
-      } catch {
+      if (out.branch === undefined) {
+        const m = /"gitBranch":"((?:[^"\\]|\\.)*)"/.exec(line);
+        if (m) {
+          try {
+            out.branch = JSON.parse(`"${m[1]}"`);
+          } catch {
+            out.branch = m[1];
+          }
+        }
+      }
+      // Claude Code repeats the last request in a short "last-prompt" record near the end of the file:
+      // it is still there when big tool results push the request itself out of the tail.
+      const wantLastPrompt = out.prompt === undefined && line.startsWith('{"type":"last-prompt"');
+      const wantUsage = out.tokens === undefined && line.includes('"usage"');
+      const wantUser = out.prompt === undefined && line.includes('"type":"user"') && !line.includes('"tool_result"');
+      if (wantLastPrompt) {
+        try {
+          const text = promptText(JSON.parse(line).lastPrompt || '');
+          if (text) out.prompt = text;
+        } catch {
+          // partial line
+        }
         continue;
       }
-      if (j.isSidechain || !j.message || !j.message.usage) continue;
-      const u = j.message.usage;
-      const tokens =
-        (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
-      return { tokens, model: j.message.model || '' };
+      const wantAssistant =
+        (out.activity === undefined || out.reply === undefined) && line.includes('"type":"assistant"');
+      if (wantUsage || wantUser || wantAssistant) {
+        let j;
+        try {
+          j = JSON.parse(line);
+        } catch {
+          j = undefined;
+        }
+        if (j && !j.isSidechain && j.message) {
+          if (wantUsage && j.message.usage) {
+            const u = j.message.usage;
+            out.tokens =
+              (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+            out.model = j.message.model || '';
+          }
+          if (wantUser && j.type === 'user' && !j.isMeta) {
+            const text = promptText(j.message.content);
+            if (text) out.prompt = text;
+          }
+          if (wantAssistant && j.type === 'assistant' && Array.isArray(j.message.content)) {
+            if (!out.model && j.message.model) out.model = j.message.model;
+            for (let b = j.message.content.length - 1; b >= 0; b--) {
+              const block = j.message.content[b];
+              if (block.type === 'tool_use' && out.activity === undefined) {
+                out.activity = { type: 'tool', title: toolLabel(block.name), detail: toolDetail(block.input) };
+              } else if (block.type === 'text' && block.text && block.text.trim()) {
+                const text = replyText(block.text);
+                if (out.activity === undefined) out.activity = { type: 'text', detail: text };
+                if (out.reply === undefined) out.reply = text;
+              }
+            }
+          }
+        }
+      }
+      if (
+        out.branch !== undefined &&
+        out.tokens !== undefined &&
+        out.prompt !== undefined &&
+        out.activity !== undefined &&
+        out.reply !== undefined
+      )
+        break;
     }
   } catch {
     // no transcript yet
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
-  return undefined;
+  return out;
 }
 
 // Rough window size for the fallback only; the status line copy carries the exact one.
@@ -117,13 +250,12 @@ function guessWindow(model) {
   return /\[1m\]|opus-5|sonnet-5|fable/i.test(model) ? 1000000 : 200000;
 }
 
-function contextPercent(session) {
+function contextPercent(session, info) {
   const exact = readJson(path.join(STATE_DIR, `${session.sessionId}.json`));
   if (exact && typeof exact.pct === 'number') return { pct: exact.pct, exact: true, window: exact.window };
-  const t = contextFromTranscript(path.join(PROJECTS_DIR, projectSlug(session.cwd), `${session.sessionId}.jsonl`));
-  if (!t) return undefined;
-  const window = guessWindow(t.model);
-  return { pct: (t.tokens / window) * 100, exact: false, window };
+  if (!info || info.tokens === undefined) return undefined;
+  const window = guessWindow(info.model);
+  return { pct: (info.tokens / window) * 100, exact: false, window };
 }
 
 function activeAgents(session) {
@@ -172,10 +304,11 @@ function readProcessTable() {
   });
 }
 
-class SessionsProvider {
+// The live sessions of this window and what is known about each.
+class SessionsModel {
   constructor() {
     this._onDidChange = new vscode.EventEmitter();
-    this.onDidChangeTreeData = this._onDidChange.event;
+    this.onDidChange = this._onDidChange.event;
     this.items = [];
     this.procTable = new Map();
     this.procTableAt = 0;
@@ -231,7 +364,7 @@ class SessionsProvider {
     this.pidToTerminal.clear();
     for (const pid of pids) {
       // A dead process is gone from the tree: keep its last terminal while that terminal is open,
-      // so the line shows "process down" instead of vanishing.
+      // so the card shows "process down" instead of vanishing.
       const before = previous.get(pid);
       if (before && open.has(before) && !isAlive(pid)) {
         this.pidToTerminal.set(pid, before);
@@ -248,14 +381,17 @@ class SessionsProvider {
     }
   }
 
-  // Cheap per-tick update: liveness, %, agents. No process tree walk.
+  // Cheap per-tick update: liveness, transcript, %, agents. No process tree walk.
   refreshDerived() {
     for (const it of this.items) {
       const fresh = readJson(path.join(SESSIONS_DIR, `${it.session.pid}.json`));
       if (fresh) it.session = fresh;
       it.alive = isAlive(it.session.pid);
       it.kind = kindOf(it.session.status, it.alive);
-      it.context = contextPercent(it.session);
+      it.info = transcriptInfo(
+        path.join(PROJECTS_DIR, projectSlug(it.session.cwd), `${it.session.sessionId}.jsonl`)
+      );
+      it.context = contextPercent(it.session, it.info);
       it.agents = activeAgents(it.session);
     }
     this.items.sort((a, b) => {
@@ -270,87 +406,160 @@ class SessionsProvider {
     return this.items.filter((i) => i.kind === 'waiting' || i.kind === 'permission').length;
   }
 
-  getChildren(element) {
-    return element ? [] : this.items;
+  find(id) {
+    return this.items.find((i) => i.session.sessionId === id);
+  }
+}
+
+// One card's data, with every text already localized and formatted.
+function cardOf(it) {
+  const s = it.session;
+  const info = it.info || {};
+  const now = Date.now();
+  const name = s.name || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
+
+  const stateLabel = {
+    working: vscode.l10n.t('Working'),
+    waiting: vscode.l10n.t('Waiting for you'),
+    permission: vscode.l10n.t('Needs permission'),
+    dead: vscode.l10n.t('Process down'),
+  }[it.kind];
+
+  // Working: the step in progress. Waiting: the end of the last reply. Permission: the tool that asks.
+  let activity;
+  if (it.kind === 'working') activity = info.activity;
+  else if (it.kind === 'waiting' && info.reply) activity = { type: 'text', detail: info.reply };
+  else if (it.kind === 'permission' && info.activity && info.activity.type === 'tool') activity = info.activity;
+
+  let context;
+  if (it.context) {
+    const pct = Math.max(0, Math.min(100, it.context.pct));
+    const win = formatWindow(it.context.window);
+    context = {
+      pct,
+      level: pct >= 80 ? 'high' : pct >= 50 ? 'mid' : 'low',
+      label: `${it.context.exact ? '' : '~'}${Math.round(pct)}%` + (win ? ` / ${win}` : ''),
+      title: vscode.l10n.t('Context used') + (it.context.exact ? '' : ` (${vscode.l10n.t('estimate')})`),
+    };
   }
 
-  getTreeItem(it) {
-    const s = it.session;
-    const name = s.name || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
-    const since = Date.now() - (s.statusUpdatedAt || s.updatedAt || s.startedAt || Date.now());
-    const dur = formatDuration(since);
+  const tip = [
+    name,
+    s.cwd,
+    `PID ${s.pid} · ${it.alive ? vscode.l10n.t('alive') : vscode.l10n.t('not running')}`,
+    s.version ? `Claude Code ${s.version}` : '',
+    vscode.l10n.t('Click to focus its terminal'),
+  ];
 
-    const label = {
-      working: vscode.l10n.t('working {0}', dur),
-      waiting: vscode.l10n.t('waiting for you {0}', dur),
-      permission: vscode.l10n.t('needs permission {0}', dur),
-      dead: vscode.l10n.t('process down'),
-    }[it.kind];
+  return {
+    id: s.sessionId,
+    kind: it.kind,
+    name,
+    title: tip.filter(Boolean).join('\n'),
+    stateLabel,
+    duration: it.kind === 'dead' ? '' : formatDuration(now - (s.statusUpdatedAt || s.updatedAt || s.startedAt || now)),
+    prompt: info.prompt || '',
+    promptTitle: vscode.l10n.t('Last request'),
+    activity,
+    context,
+    agents: it.agents || 0,
+    agentsTitle: vscode.l10n.t('{0} agents', it.agents || 0),
+    model: modelName(info.model),
+    folder: path.basename(s.cwd || ''),
+    folderTitle: s.cwd || '',
+    branch: info.branch || '',
+    age: s.startedAt ? formatAge(now - s.startedAt) : '',
+    ageTitle: vscode.l10n.t('Running for'),
+    active: vscode.window.activeTerminal === it.terminal,
+  };
+}
 
-    const parts = [label];
-    if (it.context) parts.push(`${it.context.exact ? '' : '~'}${Math.round(it.context.pct)}%`);
-    if (it.agents) parts.push(vscode.l10n.t('{0} agents', it.agents));
+class SessionsView {
+  constructor(context, model) {
+    this.context = context;
+    this.model = model;
+    this.view = undefined;
+  }
 
-    const item = new vscode.TreeItem(name, vscode.TreeItemCollapsibleState.None);
-    item.id = s.sessionId;
-    item.description = parts.join(' · ');
-    item.iconPath = {
-      working: new vscode.ThemeIcon('loading~spin', new vscode.ThemeColor('charts.blue')),
-      waiting: new vscode.ThemeIcon('bell-dot', new vscode.ThemeColor('charts.yellow')),
-      permission: new vscode.ThemeIcon('shield', new vscode.ThemeColor('charts.orange')),
-      dead: new vscode.ThemeIcon('error', new vscode.ThemeColor('errorForeground')),
-    }[it.kind];
+  resolveWebviewView(view) {
+    this.view = view;
+    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
+    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    view.webview.html = this._html(view.webview, media);
+    view.webview.onDidReceiveMessage((msg) => {
+      if (!msg) return;
+      if (msg.type === 'ready') this.post();
+      if (msg.type === 'focus') {
+        const it = this.model.find(msg.id);
+        if (it && it.terminal) it.terminal.show(false);
+      }
+    });
+    view.onDidChangeVisibility(() => this.post());
+    view.onDidDispose(() => (this.view = undefined));
+    this.updateBadge();
+  }
 
-    const tip = new vscode.MarkdownString(undefined, true);
-    tip.appendMarkdown(`**${name}**\n\n`);
-    tip.appendMarkdown(`${vscode.l10n.t('State')}: ${label}  \n`);
-    tip.appendMarkdown(`${vscode.l10n.t('Raw status')}: \`${s.status || '-'}\`  \n`);
-    if (it.context) {
-      tip.appendMarkdown(
-        `${vscode.l10n.t('Context used')}: ${Math.round(it.context.pct)}%` +
-          (it.context.window ? ` / ${Math.round(it.context.window / 1000)}k` : '') +
-          (it.context.exact ? '' : ` (${vscode.l10n.t('estimate')})`) +
-          '  \n'
-      );
-    }
-    if (s.startedAt) tip.appendMarkdown(`${vscode.l10n.t('Running for')}: ${formatDuration(Date.now() - s.startedAt)}  \n`);
-    tip.appendMarkdown(`${vscode.l10n.t('Folder')}: \`${s.cwd}\`  \n`);
-    tip.appendMarkdown(`PID: ${s.pid} · ${it.alive ? vscode.l10n.t('alive') : vscode.l10n.t('not running')}`);
-    item.tooltip = tip;
+  post() {
+    if (!this.view || !this.view.visible) return;
+    this.view.webview.postMessage({
+      type: 'sessions',
+      empty: vscode.l10n.t('No Claude Code sessions are running in the terminals of this window.'),
+      items: this.model.items.map(cardOf),
+    });
+  }
 
-    item.command = { command: 'giardinoRosa.focus', title: vscode.l10n.t('Focus session terminal'), arguments: [it] };
-    return item;
+  updateBadge() {
+    if (!this.view) return;
+    const n = this.model.waitingCount();
+    this.view.badge = n ? { value: n, tooltip: vscode.l10n.t('{0} sessions waiting for you', n) } : undefined;
+  }
+
+  _html(webview, media) {
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const css = webview.asWebviewUri(vscode.Uri.joinPath(media, 'sessions.css'));
+    const js = webview.asWebviewUri(vscode.Uri.joinPath(media, 'sessions.js'));
+    return `<!DOCTYPE html>
+<html lang="${vscode.env.language}">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; img-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="${css}">
+</head>
+<body>
+  <main id="list" class="list" aria-live="polite"></main>
+  <div id="empty" class="empty" hidden></div>
+  <script nonce="${nonce}" src="${js}"></script>
+</body>
+</html>`;
   }
 }
 
 function activate(context) {
-  const provider = new SessionsProvider();
-  const view = vscode.window.createTreeView('giardinoRosa.sessions', { treeDataProvider: provider });
-  context.subscriptions.push(view);
+  const model = new SessionsModel();
+  const view = new SessionsView(context, model);
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider('giardinoRosa.sessions', view));
 
-  const updateBadge = () => {
-    const n = provider.waitingCount();
-    view.badge = n ? { value: n, tooltip: vscode.l10n.t('{0} sessions waiting for you', n) } : undefined;
-  };
-  provider.onDidChangeTreeData(updateBadge);
+  model.onDidChange(() => {
+    view.updateBadge();
+    view.post();
+  });
 
   // Debounced full reload when files or terminals change.
   let reloadTimer;
   const scheduleReload = () => {
     clearTimeout(reloadTimer);
-    reloadTimer = setTimeout(() => provider.reload(), 300);
+    reloadTimer = setTimeout(() => model.reload(), 300);
   };
 
   context.subscriptions.push(
     vscode.commands.registerCommand('giardinoRosa.refresh', () => {
-      provider.procTableAt = 0;
-      return provider.reload();
-    }),
-    vscode.commands.registerCommand('giardinoRosa.focus', (it) => {
-      if (it && it.terminal) it.terminal.show(false);
+      model.procTableAt = 0;
+      return model.reload();
     }),
     vscode.window.onDidOpenTerminal(scheduleReload),
-    vscode.window.onDidCloseTerminal(scheduleReload)
+    vscode.window.onDidCloseTerminal(scheduleReload),
+    vscode.window.onDidChangeActiveTerminal(() => view.post())
   );
 
   for (const dir of [SESSIONS_DIR, STATE_DIR]) {
@@ -366,12 +575,12 @@ function activate(context) {
   // Timers and liveness every second; a full reload every 10 s catches anything the watcher missed.
   let ticks = 0;
   const timer = setInterval(() => {
-    if (++ticks % 10 === 0) provider.reload();
-    else if (view.visible || provider.items.length) provider.refreshDerived();
+    if (++ticks % 10 === 0) model.reload();
+    else if (model.items.length) model.refreshDerived();
   }, TICK_MS);
   context.subscriptions.push({ dispose: () => clearInterval(timer) });
 
-  provider.reload();
+  model.reload();
 }
 
 function deactivate() {}

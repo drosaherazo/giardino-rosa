@@ -1,21 +1,23 @@
 # Giardino Rosa
 
-A VS Code sidebar view that shows one line for each Claude Code session that runs in a terminal of the current window.
+A VS Code sidebar view that shows one card for each Claude Code session that runs in a terminal of the current window.
 
-Each line shows:
+Each card shows:
 
-- **State**: working, waiting for you, needs permission, or process down.
-- **Time in that state**: how long Claude has worked on the current turn, or how long it has waited for you.
-- **Context used**: the percentage of the context window that the session uses.
+- **State and time in that state**: working, waiting for you, needs permission, or process down. A colored bar and dot mark the state.
+- **Last request**: the start of the last message you wrote to the session.
+- **Current step**: when the session works, the tool it runs and its target. When it waits for you, the end of its last reply. When it needs permission, the tool that asks.
+- **Context used**: a bar with the percentage of the context window that the session uses. The bar turns yellow at 50% and red at 80%.
 - **Active subagents**: the number of subagents that wrote to their transcript in the last 30 seconds.
+- **Model, folder, git branch and session age.**
 
-Click a line to focus the terminal of that session. The rose icon in the activity bar shows how many sessions wait for you. Colors and icons come from the active theme.
+Sessions that need you show first. Click a card, or press Enter on it, to focus the terminal of that session. The card of the active terminal has a stronger border. The rose icon in the activity bar shows how many sessions wait for you. Colors come from the active theme.
 
 ## Install
 
 ```sh
 npx @vscode/vsce package
-code --install-extension giardino-rosa-0.1.0.vsix
+code --install-extension giardino-rosa-0.2.0.vsix
 ```
 
 ## Exact context percentage
@@ -28,7 +30,7 @@ If this file is not there, the view estimates the percentage from the transcript
 
 - `~/.claude/sessions/<pid>.json`: the live sessions, their state and their names.
 - `~/.claude/state/giardino-rosa/<session_id>.json`: the exact context percentage.
-- `~/.claude/projects/<project>/<session_id>.jsonl`: the transcript, used for the estimate.
+- `~/.claude/projects/<project>/<session_id>.jsonl`: the transcript, for the last request, the current step, the model, the branch and the context estimate.
 - The process tree, to find the terminal of each session.
 
 The extension does not send data to any network service.
@@ -36,7 +38,8 @@ The extension does not send data to any network service.
 ## Limits
 
 - Only sessions in the integrated terminal show. Sessions in the graphical panel of the official extension do not show.
-- The session registry format is internal to Claude Code. A new version of Claude Code can change it.
+- The rose icon shows its count after you open the view once in the window. VS Code creates the view only then.
+- The session registry and transcript formats are internal to Claude Code. A new version of Claude Code can change it.
 
 ## License
 
