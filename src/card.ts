@@ -86,8 +86,6 @@ export interface SessionSnapshot {
   model: Avail<string>;
   branch: Avail<string>;
   subagents: Subagents;
-  /** False when the Service shows a permission request as a wait for a reply. */
-  tellsPermission: boolean;
   /** The command that opens the Session again. */
   resume?: string;
   /** Its terminal is the active terminal. */
@@ -255,10 +253,6 @@ export function buildCard(s: SessionSnapshot, now: number, t: Translate): CardDa
     topic,
     title: tip.filter(Boolean).join('\n'),
     stateLabel: label,
-    stateTitle:
-      s.waits && !s.tellsPermission
-        ? `${label}\n${t('{0} does not tell a permission request from a wait for a reply.', serviceLabel)}`
-        : label,
     duration: s.kind === 'dead' ? '' : formatDuration(now - s.since),
     prompt,
     recap: recap && { text: recap.text, title: recap.full },

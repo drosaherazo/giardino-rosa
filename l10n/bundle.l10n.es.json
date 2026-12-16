@@ -59,6 +59,5 @@
   "not available": "no disponible",
   "Activity": "Actividad",
   "Subagents": "Subagentes",
-  "Subagents are running; {0} does not give how many": "Hay subagentes en marcha; {0} no dice cuántos",
-  "{0} does not tell a permission request from a wait for a reply.": "{0} no distingue una petición de permiso de una espera de respuesta."
+  "Subagents are running; {0} does not give how many": "Hay subagentes en marcha; {0} no dice cuántos"
 }

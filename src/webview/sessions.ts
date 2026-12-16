@@ -162,7 +162,6 @@ function update(el: HTMLElement, it: CardData, active: boolean): void {
   for (const k of KINDS) el.classList.toggle(k, k === it.kind);
   el.classList.toggle('active', active);
   setAttr(el, 'title', it.title);
-  setAttr(q(el, '.state'), 'title', it.stateTitle);
   // An unavailable Topic is announced with its reason: the name then shows the folder, not the Topic.
   const topicAria = it.topic.unavailable ? ` ${it.topic.aria}.` : '';
   setAttr(el, 'aria-label', `${it.name}.${topicAria} ${it.serviceLabel}. ${it.stateLabel} ${it.duration}`);

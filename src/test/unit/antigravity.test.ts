@@ -413,7 +413,7 @@ test('stepOf: tool step with its summary, fallbacks, reply text, user input, wai
     detail: 'Run the tests',
     userInput: false,
     text: undefined,
-    waiting: false,
+    permission: false,
   });
   assert.equal(stepOf({ type: 'CORTEX_STEP_TYPE_RUN_COMMAND', runCommand: { commandLine: 'npm test' } })!.detail, 'npm test');
   assert.equal(stepOf({ type: 'CORTEX_STEP_TYPE_RUN_COMMAND', runCommand: { proposedCommandLine: 'ls' } })!.detail, 'ls');
@@ -423,8 +423,14 @@ test('stepOf: tool step with its summary, fallbacks, reply text, user input, wai
   assert.equal(reply.text, 'Done.');
   assert.equal(stepOf({ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: 'raw' } })!.text, 'raw');
   assert.equal(stepOf({ type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { query: 'hi' } })!.userInput, true);
-  assert.equal(stepOf({ type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_WAITING' })!.waiting, true);
-  assert.equal(stepOf({ type: 'CORTEX_STEP_TYPE_RUN_COMMAND', requestedInteraction: { permission: {} } })!.waiting, true);
+  // A wait is a permission only with WAITING and a requested interaction that is not a question.
+  const waiting = (requestedInteraction: unknown) =>
+    stepOf({ type: 'CORTEX_STEP_TYPE_GENERIC', status: 'CORTEX_STEP_STATUS_WAITING', requestedInteraction })!.permission;
+  assert.equal(waiting({ permission: {} }), true);
+  assert.equal(waiting({ runCommand: {} }), true);
+  assert.equal(waiting({ askQuestion: {} }), false);
+  assert.equal(waiting(undefined), false);
+  assert.equal(stepOf({ type: 'CORTEX_STEP_TYPE_GENERIC', requestedInteraction: { permission: {} } })!.permission, false);
   for (const junk of [null, 'x', 3, [], {}, { type: 7 }, { type: 'CORTEX_STEP_TYPE_UNSPECIFIED' }]) assert.equal(stepOf(junk), undefined);
   assert.equal(stepOf({ type: 'CORTEX_STEP_TYPE_X', metadata: 'bad', runCommand: [1], viewFile: null })!.detail, '');
 });
@@ -489,7 +495,7 @@ test('AgySessions: steps give the step, the reply and the count; each refresh as
   let a = s.get(100)!;
   assert.deepEqual([a.stepsRead, a.stepCount, a.reply], [true, 3, 'Looking.']);
   assert.deepEqual(a.step, { type: 'tool', title: 'run command', detail: 'npm test' });
-  assert.equal(a.waitingStep, undefined);
+  assert.equal(a.permission, undefined);
   raw[2] = runStep('npm test', 'CORTEX_STEP_STATUS_DONE');
   raw.push(replyStep('All tests pass.'), userStep('thanks'));
   await s.refresh();
@@ -498,7 +504,7 @@ test('AgySessions: steps give the step, the reply and the count; each refresh as
   assert.deepEqual(a.step, { type: 'text', title: 'planner response', detail: 'All tests pass.' }); // user input skipped
   raw.push({ ...runStep('rm -rf x', 'CORTEX_STEP_STATUS_WAITING'), requestedInteraction: { runCommand: {} } });
   await s.refresh();
-  assert.deepEqual(s.get(100)!.waitingStep, { title: 'run command', detail: 'rm -rf x' });
+  assert.deepEqual(s.get(100)!.permission, { title: 'run command', detail: 'rm -rf x' });
   assert.deepEqual(
     fake.offsets.map((o) => o.offset),
     [0, 2, 4]
@@ -668,7 +674,6 @@ function base(): SessionSnapshot {
     model: missing('unreadable'),
     branch: missing('unreadable'),
     subagents: 0,
-    tellsPermission: false,
     active: false,
   };
 }
@@ -743,4 +748,66 @@ test('a gone agy process keeps its last values on its Card: Process down, no tim
 test('agySnapshot: a gone process shows no subagents', () => {
   const s = agySnapshot(base(), agyRead({ conversationId: A, subagents: true, gone: true }));
   assert.equal(s.subagents, 0);
+});
+
+// The shape of a step that waits for an approval, as seen live with agy 1.5.32 (fields only, made-up values).
+const permissionStep = {
+  type: 'CORTEX_STEP_TYPE_GENERIC',
+  status: 'CORTEX_STEP_STATUS_WAITING',
+  metadata: { source: 'CORTEX_STEP_SOURCE_MODEL', toolCall: { id: 'toolu_1', name: 'run_command' } },
+  requestedInteraction: {
+    permission: {
+      resource: { action: 'command', target: 'mkdir x' },
+      persistSuggestionType: 'PERSIST_SUGGESTION_TYPE_SUGGESTED',
+      suggestedPersistPattern: 'mkdir x',
+      actionDescription: 'Create a test folder',
+      triggerSource: { type: 'TYPE_DEFAULT_FALLBACK' },
+      shellName: 'pwsh',
+    },
+  },
+  generic: { args: { CommandLine: 'mkdir x', WaitMsBeforeAsync: '1000', toolSummary: 'Create a test folder' } },
+};
+
+test('stepOf: the live shape of a wait for an approval gives the tool name and its summary', () => {
+  assert.deepEqual(stepOf(permissionStep), {
+    type: 'CORTEX_STEP_TYPE_GENERIC',
+    status: 'CORTEX_STEP_STATUS_WAITING',
+    title: 'run_command',
+    detail: 'Create a test folder',
+    userInput: false,
+    text: undefined,
+    permission: true,
+  });
+  const bare = { ...permissionStep, generic: { args: { CommandLine: 'mkdir x' } } };
+  assert.equal(stepOf(bare)!.detail, 'mkdir x');
+});
+
+test('AgySessions: a wait for an approval is the permission state, though agy says RUN_STATE_RUNNING', async () => {
+  const dir = agyDir();
+  daemon(dir, 100, 5001);
+  fs.writeFileSync(path.join(dir, 'log', 'cli-20261216_090000.log'), logHead(100, 'C:\\one') + streaming(A));
+  const raw: unknown[] = [userStep('make a folder'), replyStep(''), permissionStep];
+  const fake = stepsApi(() => raw);
+  const { s, tick } = sessions(dir, new Map([[A, { id: A, running: true }]]), { steps: fake.steps });
+  await s.refresh();
+  let a = s.get(100)!;
+  assert.equal(a.status, 'permission');
+  assert.deepEqual(a.permission, { title: 'run_command', detail: 'Create a test folder' });
+  const since = a.statusUpdatedAt;
+  // Approved: the step runs, the state is working again, from now.
+  raw[2] = { ...permissionStep, status: 'CORTEX_STEP_STATUS_RUNNING', requestedInteraction: undefined };
+  tick(5000);
+  await s.refresh();
+  a = s.get(100)!;
+  assert.deepEqual([a.status, a.permission, a.statusUpdatedAt], ['busy', undefined, since + 5000]);
+});
+
+test('agySnapshot: a permission wait shows the tool that asks as the Activity', () => {
+  const s = agySnapshot(
+    base(),
+    agyRead({ conversationId: A, summary: 'x', stepsRead: true, status: 'permission', permission: { title: 'run_command', detail: 'Create a test folder' } })
+  );
+  assert.deepEqual(s.step, { value: { type: 'tool', title: 'run_command', detail: 'Create a test folder' } });
+  const card = buildCard({ ...s, kind: 'permission', waits: 'permission' }, 0, (m) => m);
+  assert.deepEqual([card.stateLabel, card.activity!.head, card.activity!.text], ['Needs permission', 'run_command', 'Create a test folder']);
 });

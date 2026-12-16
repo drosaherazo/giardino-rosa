@@ -11,7 +11,18 @@ We did not use Antigravity hooks (`~/.gemini/config/hooks.json`), which receive 
 ## Consequences
 
 - The daemon files, the log lines and the API are not a documented contract for other programs. If `agy` changes them, the Card shows less (no conversation: the folder and "waiting"); it must never break.
-- The run state has only working and idle. A Session that waits for a permission shows as "waiting for you", not "needs permission".
-- There is no last request, current step or context percentage for Antigravity: the conversation (`conversations/<id>.db`) is SQLite with protobuf blobs, without a public schema.
+- The run state of `GetConversation` has only working and idle, and says `RUN_STATE_RUNNING` while the Session waits for an approval. The steps tell the wait apart (superseded, see ADR 0003): verified live with agy 1.5.32, a Session that asks "Run this command?" has, as its newest step of `GetCascadeTrajectorySteps` (and in `waitingSteps` of `GetAllCascadeTrajectories`), a step with these fields:
+
+  ```
+  type: CORTEX_STEP_TYPE_GENERIC
+  status: CORTEX_STEP_STATUS_WAITING
+  metadata.toolCall.name: the tool, e.g. run_command
+  requestedInteraction.permission: { resource: { action: "command", target }, actionDescription,
+      persistSuggestionType, suggestedPersistPattern, triggerSource: { type }, shellName }
+  generic.args: { CommandLine, WaitMsBeforeAsync, toolSummary }   (toolSummary = actionDescription)
+  ```
+
+  The Card shows such a Session as "needs permission", with the tool name and its `toolSummary`. A requested `askQuestion` or `elicitation` is a wait for a reply, not a permission. Note that `agy` asks only in its `default` and `accept-edits` modes: in `auto` mode its own classifier approves the commands that it thinks are safe, and the Session never waits.
+- ~~There is no last request, current step or context percentage for Antigravity~~: superseded by ADR 0003. They come from more read-only calls to the same local API, not from the conversation store (`conversations/<id>.db`, SQLite with protobuf blobs without a public schema).
 - `agy -p` (print mode) writes no daemon file: it is not a Session and has no Card.
 - The CSRF token never leaves the machine: the extension sends it only to `127.0.0.1`.

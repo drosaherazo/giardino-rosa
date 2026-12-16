@@ -32,7 +32,7 @@ A service is **fully supported** only when it gives every Required component. A 
 | Component | Claude Code | Antigravity CLI |
 | --- | --- | --- |
 | Topic | `ai-title` of the transcript | automatic conversation title |
-| State and time | yes | yes, but a session that waits for a permission shows as **waiting for you**: Antigravity does not tell the two apart (the state tooltip says so) |
+| State and time | yes | yes, "needs permission" from the step that waits for an approval (local API) |
 | Last request | transcript | the conversation summary, which is the last request |
 | Activity | transcript | the steps of the conversation (local API) |
 | Context used | exact with the status line snippet, else an estimate | an estimate (local API) |
@@ -41,7 +41,7 @@ A service is **fully supported** only when it gives every Required component. A 
 | Active subagents | a count | the icon without a number |
 | Recap | yes | no (Antigravity does not write one) |
 
-**Claude Code** is fully supported. **Antigravity CLI** is not yet: it does not tell "needs permission" from "waiting for you". See [docs/adr/0002](docs/adr/0002-antigravity-sessions-from-daemon-files-logs-and-local-api.md) and [docs/adr/0003](docs/adr/0003-every-card-has-the-same-components-whatever-the-service.md).
+**Claude Code** and **Antigravity CLI** are fully supported. Antigravity asks for a permission only in its `default` and `accept-edits` modes; in `auto` mode it approves safe commands itself, so its card never shows "needs permission". See [docs/adr/0002](docs/adr/0002-antigravity-sessions-from-daemon-files-logs-and-local-api.md) and [docs/adr/0003](docs/adr/0003-every-card-has-the-same-components-whatever-the-service.md).
 
 ## Order and focus
 

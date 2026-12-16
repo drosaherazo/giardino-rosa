@@ -740,7 +740,6 @@ function emptySnapshot(s: RegistrySession): SessionSnapshot {
     model: missing('unreadable'),
     branch: missing('unreadable'),
     subagents: 0,
-    tellsPermission: s.service === 'claude',
     resume: resumeCommand(s),
     active: false,
   };

@@ -56,8 +56,11 @@ export interface AgyStep {
   userInput: boolean;
   /** The reply text of a planner response step. */
   text?: string;
-  /** True when the step waits for the person (WAITING status or a requested interaction). */
-  waiting: boolean;
+  /**
+   * True when the step waits for the person to approve a tool: status WAITING with a requested permission.
+   * A question to the person (askQuestion, elicitation) is a wait for a reply, not a permission.
+   */
+  permission: boolean;
 }
 
 /** The context use of a conversation, as estimated by agy. */
@@ -90,7 +93,8 @@ export interface AgySession {
   title?: string;
   /** The last request that the person typed (state.summary of GetConversation). It is not a Topic. */
   summary?: string;
-  status: 'busy' | 'idle';
+  /** 'permission' when the newest step waits for an approval: agy then says RUN_STATE_RUNNING. */
+  status: 'busy' | 'idle' | 'permission';
   statusUpdatedAt: number;
   /** True when the daemon file of the process is gone. The session keeps its last values until retain() drops it. */
   gone: boolean;
@@ -102,8 +106,8 @@ export interface AgySession {
   step?: { type: 'tool' | 'text'; title: string; detail: string };
   /** The whole text of the last model reply. */
   reply?: string;
-  /** The newest step, when it waits for the person (for a permission or an answer). Data only. */
-  waitingStep?: { title: string; detail: string };
+  /** The tool that asks, while the newest step waits for an approval: its tool name and what it does. */
+  permission?: { title: string; detail: string };
   /** The context use of the last model call, as estimated by agy. */
   context?: AgyContextUse;
   /** True when subagents run in the conversation, false when none; undefined when not known. */
@@ -305,22 +309,31 @@ export function stepOf(raw: unknown): AgyStep | undefined {
   const planner = objOf(raw, 'plannerResponse');
   const command = objOf(raw, 'runCommand');
   const file = textOf(objOf(raw, 'viewFile').absolutePathUri);
+  // A step that waits for an approval is CORTEX_STEP_TYPE_GENERIC: its tool and arguments are in
+  // metadata.toolCall and generic.args (seen live with agy 1.5.32, see docs/adr/0002).
+  const args = objOf(objOf(raw, 'generic'), 'args');
+  const asked = objOf(raw, 'requestedInteraction');
   const userInput = type === 'CORTEX_STEP_TYPE_USER_INPUT' || isObj(raw.userInput);
   const text = textOf(planner.modifiedResponse) || textOf(planner.response);
   const detail =
     textOf(meta.toolSummary) ||
+    textOf(args.toolSummary) ||
     textOf(command.commandLine) ||
     textOf(command.proposedCommandLine) ||
+    textOf(args.CommandLine) ||
+    textOf(objOf(asked, 'permission').actionDescription) ||
     (file && baseName(file)) ||
     '';
+  const tool = textOf(objOf(meta, 'toolCall').name);
+  const question = isObj(asked.askQuestion) || isObj(asked.elicitation);
   return {
     type,
     status,
-    title: stepTitle(type),
+    title: type === 'CORTEX_STEP_TYPE_GENERIC' && tool ? tool : stepTitle(type),
     detail,
     userInput,
     text,
-    waiting: /WAITING/.test(status) || isObj(raw.requestedInteraction),
+    permission: /WAITING/.test(status) && Object.keys(asked).length > 0 && !question,
   };
 }
 
@@ -407,7 +420,7 @@ interface Track {
   count: number;
   step?: AgySession['step'];
   reply?: string;
-  waitingStep?: AgySession['waitingStep'];
+  permission?: AgySession['permission'];
   /** The step count at the last trajectory call. */
   contextAt?: number;
   context?: AgyContextUse;
@@ -487,7 +500,8 @@ export class AgySessions {
     ]);
     // A failed call keeps what the card showed, unless the conversation changed.
     const keep = !conv && prev && prev.conversationId === conversationId ? prev : undefined;
-    const status: AgySession['status'] = conv ? (conv.running ? 'busy' : 'idle') : keep ? keep.status : 'idle';
+    let status: AgySession['status'] = conv ? (conv.running ? 'busy' : 'idle') : keep ? keep.status : 'idle';
+    if (track.permission && status !== 'idle') status = 'permission';
     let since: number;
     if (prev && prev.status === status && prev.conversationId === conversationId) since = prev.statusUpdatedAt;
     else if (!prev && status === 'idle') since = (conv && conv.updatedAt) || (log && log.startedAt) || now;
@@ -508,7 +522,7 @@ export class AgySessions {
       stepCount: track.read ? track.count : undefined,
       step: track.step,
       reply: track.reply,
-      waitingStep: track.waitingStep,
+      permission: status === 'permission' ? track.permission : undefined,
       context: track.context,
       subagents: track.subagents,
     });
@@ -552,7 +566,7 @@ export class AgySessions {
     }
     if (steps.length) {
       const newest = steps[steps.length - 1];
-      t.waitingStep = newest && newest.waiting ? { title: newest.title, detail: newest.detail } : undefined;
+      t.permission = newest && newest.permission ? { title: newest.title, detail: newest.detail } : undefined;
     }
   }
 
@@ -640,8 +654,10 @@ export function agySnapshot(base: SessionSnapshot, a: AgySession | undefined): S
   // No conversation yet: nothing was asked. Steps not read yet: the server did not answer.
   const none = a.conversationId ? 'unreadable' : 'no-request';
   // The step in progress: a tool step as it is; a model reply as Compact text, the original in the tooltip.
+  // While it waits for an approval: the tool that asks.
   let step: Activity | undefined;
-  if (a.step && a.step.type === 'tool') step = { type: 'tool', title: a.step.title, detail: a.step.detail };
+  if (a.permission) step = { type: 'tool', title: a.permission.title, detail: a.permission.detail };
+  else if (a.step && a.step.type === 'tool') step = { type: 'tool', title: a.step.title, detail: a.step.detail };
   else if (a.step && a.step.detail) {
     const r = replyText(a.step.detail);
     step = { type: 'text', detail: r.text, full: r.full };

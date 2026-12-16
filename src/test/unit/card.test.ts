@@ -35,7 +35,6 @@ function claude(over: Partial<SessionSnapshot> = {}): SessionSnapshot {
     model: have('claude-opus-5-5'),
     branch: have('main'),
     subagents: 0,
-    tellsPermission: true,
     resume: 'claude --resume abcdef12-3456',
     active: false,
     ...over,
@@ -54,7 +53,6 @@ function agy(over: Partial<SessionSnapshot> = {}): SessionSnapshot {
     reply: missing('service'),
     context: missing('service'),
     model: have('Gemini 4 Flash'),
-    tellsPermission: false,
     resume: 'agy --conversation conv-1',
     ...over,
   });
@@ -207,12 +205,6 @@ test('context use: exact, estimate, level thresholds', () => {
   assert.equal(at(12, false).title, 'Context used (estimate)');
   assert.equal(at(12).title, 'Context used');
   assert.match(buildContextMarkdown(claude({ context: have({ pct: 12, exact: false }) }), NOW, t), /- Context used: ~12%\n/);
-});
-
-test('a Service that does not tell permissions apart says so in the state tooltip while it waits', () => {
-  assert.match(buildCard(agy({ kind: 'waiting', waits: 'reply' }), NOW, t).stateTitle, /does not tell a permission request/);
-  assert.equal(buildCard(agy({ kind: 'working' }), NOW, t).stateTitle, 'Working');
-  assert.equal(buildCard(claude({ kind: 'waiting', waits: 'reply' }), NOW, t).stateTitle, 'Waiting for you');
 });
 
 test('Markdown: extras after the Required components, the resume command and the history', () => {

@@ -48,7 +48,6 @@ export interface CardData {
   topic: ComponentView;
   title: string;
   stateLabel: string;
-  stateTitle: string;
   duration: string;
   /** Absent only when a Fresh Recap takes its place. */
   prompt?: ComponentView;
