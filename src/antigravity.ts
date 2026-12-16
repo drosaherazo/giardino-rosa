@@ -1,4 +1,5 @@
-// Antigravity CLI (`agy`) Sessions. No VS Code API here, so the unit tests can load it.
+// Antigravity CLI (`agy`) Sessions, and their Session snapshot (agySnapshot). No VS Code API here, so the unit
+// tests can load it.
 // Data sources (all local; see docs/adr/0002 and 0003):
 //   ~/.gemini/antigravity-cli/daemon/cli_<port>.json  one file per running agy process: pid, local port, CSRF token
 //   ~/.gemini/antigravity-cli/log/cli-<time>.log      one log per agy process: its pid, its folder, its model,
@@ -12,10 +13,13 @@
 // runs in which terminal: the log of each process does.
 // The answer shapes of the LanguageServerService come from the protobuf descriptors in the agy 1.5.32 binary,
 // not from a live run. So every field may be missing, uint64 values may come as strings, enums come as names.
+import { availOf, have, missing, type SessionSnapshot } from './card';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
+import type { Activity } from './protocol';
+import { cardText, replyText } from './transcript';
 
 export const AGY_DIR = path.join(os.homedir(), '.gemini', 'antigravity-cli');
 
@@ -627,4 +631,31 @@ function readNew(file: string, entry: LogEntry): void {
   if (id) entry.conversationId = id;
   const model = lastModel(full);
   if (model) entry.model = model;
+}
+
+// Antigravity: what the agy reader knows of the process. A process whose daemon file is gone keeps its last values.
+// The Topic is the automatic title of the conversation; the summary of GetConversation is the last request.
+export function agySnapshot(base: SessionSnapshot, a: AgySession | undefined): SessionSnapshot {
+  if (!a) return base;
+  // No conversation yet: nothing was asked. Steps not read yet: the server did not answer.
+  const none = a.conversationId ? 'unreadable' : 'no-request';
+  // The step in progress: a tool step as it is; a model reply as Compact text, the original in the tooltip.
+  let step: Activity | undefined;
+  if (a.step && a.step.type === 'tool') step = { type: 'tool', title: a.step.title, detail: a.step.detail };
+  else if (a.step && a.step.detail) {
+    const r = replyText(a.step.detail);
+    step = { type: 'text', detail: r.text, full: r.full };
+  }
+  return {
+    ...base,
+    topic: availOf(a.title, a.summary ? 'pending' : 'no-request'),
+    prompt: a.summary ? have(cardText(a.summary)) : missing(none),
+    step: step ? have(step) : missing(a.stepsRead ? 'pending' : none),
+    reply: a.reply ? have(replyText(a.reply)) : missing(a.stepsRead ? 'no-reply' : none),
+    context: a.context
+      ? have({ pct: (a.context.tokens / a.context.window) * 100, exact: false, window: a.context.window })
+      : missing(a.stepsRead ? 'no-reply' : none),
+    model: availOf(a.model, 'unreadable'),
+    subagents: a.subagents ? 'some' : 0,
+  };
 }

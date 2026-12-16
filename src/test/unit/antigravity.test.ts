@@ -9,6 +9,8 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   AgySessions,
+  agySnapshot,
+  type AgySession,
   SUMMARIES_EVERY_MS,
   getContextUse,
   getConversation,
@@ -31,6 +33,7 @@ import {
   type AgyConversation,
   type AgyDaemon,
 } from '../../antigravity';
+import { buildCard, missing, valueOf, type SessionSnapshot } from '../../card';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'giardino-rosa-agy-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -643,4 +646,96 @@ test('AgySessions: title present or missing, summary missing, through the fake l
   } finally {
     await srv.close();
   }
+});
+
+// agySnapshot: what the reader knows -> the Session snapshot that the Card builder reads.
+function base(): SessionSnapshot {
+  return {
+    key: 'agy:7',
+    service: 'antigravity',
+    pid: 7,
+    sessionId: A,
+    cwd: 'C:\\one',
+    alive: true,
+    kind: 'waiting',
+    waits: 'reply',
+    since: 0,
+    topic: missing('unreadable'),
+    prompt: missing('unreadable'),
+    step: missing('unreadable'),
+    reply: missing('unreadable'),
+    context: missing('unreadable'),
+    model: missing('unreadable'),
+    branch: missing('unreadable'),
+    subagents: 0,
+    tellsPermission: false,
+    active: false,
+  };
+}
+
+function agyRead(over: Partial<AgySession> = {}): AgySession {
+  return { pid: 7, cwd: 'C:\\one', status: 'idle', statusUpdatedAt: 0, gone: false, stepsRead: false, ...over };
+}
+
+test('agySnapshot: Topic from the title, last request from the summary, step, reply, context estimate, subagents', () => {
+  const s = agySnapshot(
+    base(),
+    agyRead({
+      conversationId: A,
+      title: 'Login bug',
+      summary: 'Fix the login in auth.ts',
+      model: 'Gemini 4 Flash',
+      stepsRead: true,
+      step: { type: 'tool', title: 'run command', detail: 'npm test' },
+      reply: 'First.\n\nShall I run the tests?',
+      context: { tokens: 50000, window: 200000 },
+      subagents: true,
+    })
+  );
+  assert.deepEqual(s.topic, { value: 'Login bug' });
+  assert.equal(valueOf(s.prompt)!.full, 'Fix the login in auth.ts');
+  assert.deepEqual(s.step, { value: { type: 'tool', title: 'run command', detail: 'npm test' } });
+  assert.equal(valueOf(s.reply)!.full, 'Shall I run the tests?');
+  assert.deepEqual(s.context, { value: { pct: 25, exact: false, window: 200000 } });
+  assert.deepEqual(s.model, { value: 'Gemini 4 Flash' });
+  assert.equal(s.subagents, 'some');
+  // A model reply in progress is the step, as Compact text.
+  const text = agySnapshot(base(), agyRead({ conversationId: A, stepsRead: true, step: { type: 'text', title: 'planner response', detail: 'Looking at auth.ts' } }));
+  assert.equal(valueOf(text.step)!.type, 'text');
+  assert.equal(valueOf(text.step)!.full, 'Looking at auth.ts');
+});
+
+test('agySnapshot: reasons: no conversation yet, server not read yet, no reply yet', () => {
+  const fresh = agySnapshot(base(), agyRead());
+  assert.deepEqual([fresh.topic, fresh.prompt, fresh.reply, fresh.context], [
+    missing('no-request'),
+    missing('no-request'),
+    missing('no-request'),
+    missing('no-request'),
+  ]);
+  const unread = agySnapshot(base(), agyRead({ conversationId: A, summary: 'x' }));
+  assert.deepEqual([unread.topic, unread.step, unread.context], [missing('pending'), missing('unreadable'), missing('unreadable')]);
+  const read = agySnapshot(base(), agyRead({ conversationId: A, summary: 'x', stepsRead: true }));
+  assert.deepEqual([read.reply, read.context, read.subagents], [missing('no-reply'), missing('no-reply'), 0]);
+});
+
+test('a gone agy process keeps its last values on its Card: Process down, no time in state', async () => {
+  const dir = agyDir();
+  daemon(dir, 100, 5001);
+  fs.writeFileSync(path.join(dir, 'log', 'cli-20261216_090000.log'), logHead(100, 'C:\\one') + streaming(A));
+  const api = {
+    conversation: async () => ({ id: A, title: 'Login bug', summary: 'Fix login', running: false }),
+    steps: async () => undefined,
+    trajectory: async () => undefined,
+    summaries: async () => undefined,
+  };
+  const s = new AgySessions(dir, api, () => 1_000_000);
+  await s.refresh();
+  fs.rmSync(path.join(dir, 'daemon', 'cli_5001.json'));
+  api.conversation = async () => undefined as never;
+  await s.refresh();
+  const gone = s.get(100)!;
+  assert.equal(gone.gone, true);
+  const card = buildCard({ ...agySnapshot(base(), gone), alive: false, kind: 'dead', waits: undefined }, 2_000_000, (m) => m);
+  assert.deepEqual([card.name, card.stateLabel, card.duration, card.prompt!.text], ['Login bug', 'Process down', '', 'Fix login']);
 });

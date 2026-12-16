@@ -15,13 +15,12 @@ import * as os from 'os';
 import * as crypto from 'crypto';
 import { execFile } from 'child_process';
 import { compareCards, guessWindow, kindOf, projectSlug, stalledKind, waitsOf } from './format';
-import { AgySessions, type AgySession } from './antigravity';
+import { AgySessions, agySnapshot, type AgySession } from './antigravity';
 import {
   availOf,
   buildCard,
   buildContextMarkdown,
   cardName,
-  have,
   missing,
   valueOf,
   type ContextUse,
@@ -31,7 +30,7 @@ import {
 } from './card';
 import { GitBranches } from './git';
 import { findAncestor, parseProcessTable } from './processes';
-import { cardText, clip, readHistory, readTranscriptTail, type TranscriptInfo } from './transcript';
+import { clip, readHistory, readTranscriptTail, type TranscriptInfo } from './transcript';
 import type { CardMenuContext, CardOrder, Kind, Service, SessionsMessage, Waits, WebviewMessage } from './protocol';
 
 /**
@@ -394,10 +393,13 @@ function killTree(pid: number): Promise<void> {
   });
 }
 
-// The extras of Copy context: the last requests and the last reply, whole. Claude Code: from the transcript.
-function historyOf(it: SessionItem): History {
+// The extras of Copy context: the last requests and the last reply, whole. Claude Code: from the transcript;
+// Antigravity: its last reply (its last request is already in the Required components).
+function historyOf(it: SessionItem, agy: AgySessions): History {
   const file = transcriptPath(it.session);
-  return file ? readHistory(file) : { prompts: [], reply: '' };
+  if (file) return readHistory(file);
+  const a = it.session.service === 'antigravity' ? agy.get(it.session.pid) : undefined;
+  return { prompts: [], reply: (a && a.reply) || '' };
 }
 
 // Types text into the session's terminal and submits it. Text and Enter go in two writes:
@@ -428,7 +430,7 @@ function registerCardCommands(context: vscode.ExtensionContext, model: SessionsM
     vscode.commands.registerCommand(
       'giardinoRosa.card.copyContext',
       card(async (it) => {
-        await vscode.env.clipboard.writeText(buildContextMarkdown(it.snapshot, Date.now(), t, historyOf(it)));
+        await vscode.env.clipboard.writeText(buildContextMarkdown(it.snapshot, Date.now(), t, historyOf(it, model.agy)));
         copied(vscode.l10n.t('Compact context copied'));
       })
     ),
@@ -558,7 +560,7 @@ class SessionsModel {
 
   private readonly git = new GitBranches();
 
-  constructor(private readonly agy: AgySessions) {}
+  constructor(readonly agy: AgySessions) {}
 
   // Re-read everything and rebuild the list.
   async reload(): Promise<void> {
@@ -603,6 +605,8 @@ class SessionsModel {
           snapshot: before.get(s.key) || emptySnapshot(s),
         })
       );
+    // An agy process that is gone keeps its last values while its Card stays; the reader forgets the others.
+    this.agy.retain(this.items.filter((i) => i.session.service === 'antigravity').map((i) => i.session.pid));
     this.refreshDerived();
   }
 
@@ -653,7 +657,8 @@ class SessionsModel {
     for (const it of this.items) {
       const fresh = this._fresh(it.session);
       if (fresh) it.session = fresh;
-      it.alive = isAlive(it.session.pid);
+      const agy = it.session.service === 'antigravity' ? this.agy.get(it.session.pid) : undefined;
+      it.alive = isAlive(it.session.pid) && !(agy && agy.gone);
       const kind = kindOf(it.session.status, it.alive);
       it.waits = waitsOf(kind);
       it.kind = stalledKind(kind, now - stateSince(it.session, now), stalledAfter);
@@ -667,7 +672,7 @@ class SessionsModel {
         active: !!it.terminal && vscode.window.activeTerminal === it.terminal,
       };
       it.snapshot =
-        it.session.service === 'antigravity' ? agySnapshot(base, this.agy.get(it.session.pid)) : claudeSnapshot(base);
+        it.session.service === 'antigravity' ? agySnapshot(base, agy) : claudeSnapshot(base);
     }
     // A session seen for the first time only records its kind: no event for sessions already open.
     // Its first sight fixes its place in the static order: the start time of the process, so that the sessions
@@ -760,20 +765,6 @@ function claudeSnapshot(base: SessionSnapshot): SessionSnapshot {
   };
 }
 
-// Antigravity: what the agy reader knows of the process. A process whose daemon file is gone keeps its last values.
-function agySnapshot(base: SessionSnapshot, a: AgySession | undefined): SessionSnapshot {
-  if (!a) return base;
-  const asked = !!a.summary;
-  return {
-    ...base,
-    topic: availOf(a.title, asked ? 'pending' : 'no-request'),
-    prompt: a.summary ? have(cardText(a.summary)) : missing(a.conversationId ? 'unreadable' : 'no-request'),
-    step: missing('service'),
-    reply: missing('service'),
-    context: missing('service'),
-    model: availOf(a.model, 'unreadable'),
-  };
-}
 
 class SessionsView implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
