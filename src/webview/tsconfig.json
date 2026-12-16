@@ -1,0 +1,19 @@
+{
+  // Webview side: browser, one ES module, built into out/webview/.
+  // It shares only types with the extension (../protocol.d.ts), so nothing of the extension is bundled.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "es2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": [],
+    "rootDir": ".",
+    "outDir": "../../out/webview",
+    "sourceMap": true,
+    "strict": true,
+    "noImplicitReturns": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": ["./*.ts", "../protocol.d.ts"]
+}

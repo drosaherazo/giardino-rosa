@@ -1,15 +1,13 @@
 // Compact text for the cards: grammar given up for density. Local rules only, Spanish and English always.
 // Paths, identifiers, numbers and code spans stay as they are. See CONTEXT.md ("Compact text").
-'use strict';
-
 // Word boundaries that know accents: \b in JS only knows ASCII.
 const L = '[\\p{L}\\p{N}_]';
 const B = `(?<!${L})`; // start of word
 const E = `(?!${L})`; // end of word
-const rx = (src) => new RegExp(src.replace(/\\</g, B).replace(/\\>/g, E), 'giu');
+const rx = (src: string): RegExp => new RegExp(src.replace(/\\</g, B).replace(/\\>/g, E), 'giu');
 
 // Phrase rules, applied in order, before the word rules.
-const PHRASES = [
+const PHRASES: [RegExp, string][] = [
   // Claude Code adds this to every Recap.
   [rx('\\s*\\((?:turn off|disable) recaps in /config\\)'), ''],
   // Next step.
@@ -37,7 +35,9 @@ const PHRASES = [
 
 // Single words dropped when they stand alone. "a" is an article in English but a preposition in Spanish,
 // so each language has its own set and the text picks one.
-const DROP = {
+type Language = 'es' | 'en';
+
+const DROP: Record<Language, Set<string>> = {
   es: new Set([
     'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'lo',
     'pues', 'entonces', 'bueno', 'básicamente', 'realmente', 'simplemente', 'justamente', 'actualmente',
@@ -49,7 +49,7 @@ const DROP = {
 const ES_MARKS = new Set(['de', 'que', 'el', 'la', 'los', 'las', 'en', 'y', 'es', 'un', 'una', 'con', 'para', 'por', 'del', 'se']);
 const EN_MARKS = new Set(['the', 'and', 'is', 'to', 'of', 'in', 'it', 'a', 'an', 'with', 'for', 'this', 'that', 'on']);
 
-function languageOf(text) {
+function languageOf(text: string): Language {
   let es = 0;
   let en = 0;
   for (const w of text.toLowerCase().split(/[^\p{L}]+/u)) {
@@ -60,11 +60,11 @@ function languageOf(text) {
 }
 
 // A token we never touch: code, path, URL, identifier, number.
-function isProtected(token) {
+function isProtected(token: string): boolean {
   return /[`/\\@#$=<>{}\[\]()]|\.\w|\w[_-]\w|\d|[a-z][A-Z]|^[A-Z]{2,}/.test(token);
 }
 
-function compactPlain(text, drop) {
+function compactPlain(text: string, drop: Set<string>): string {
   let t = text;
   for (const [re, to] of PHRASES) t = t.replace(re, to);
   t = t
@@ -80,11 +80,11 @@ function compactPlain(text, drop) {
 
 // Compact text of `text`. Code spans in backticks are kept whole: they wait as placeholders
 // while the rules run, so no rule (and no capital letter) touches them.
-function compact(text) {
+export function compact(text: string | null | undefined): string {
   const src = String(text || '').replace(/\s+/g, ' ').trim();
   if (!src) return '';
   const drop = DROP[languageOf(src)];
-  const code = [];
+  const code: string[] = [];
   const parts = src.split(/(`[^`]*`)/);
   let out = parts
     .map((p, i) => {
@@ -102,8 +102,6 @@ function compact(text) {
     .replace(/^[\s,;:.→]+(?=\S)/, (m) => (m.includes('→') ? '→ ' : ''))
     .trim()
     // Capital letter at the start and after each full stop.
-    .replace(/(^|[.!?]\s+)(\p{Ll})/gu, (m, pre, c) => pre + c.toUpperCase());
-  return out.replace(/\u0000(\d+)\u0000/g, (m, n) => code[n]);
+    .replace(/(^|[.!?]\s+)(\p{Ll})/gu, (_m, pre: string, c: string) => pre + c.toUpperCase());
+  return out.replace(/\u0000(\d+)\u0000/g, (_m, n: string) => code[Number(n)]);
 }
-
-module.exports = { compact };

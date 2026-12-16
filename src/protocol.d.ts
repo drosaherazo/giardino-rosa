@@ -1,0 +1,59 @@
+// Messages between the extension and the sessions webview. Types only: both sides import them,
+// and neither build emits code for them.
+
+/** State of a Session: what it needs from the person. */
+export type Kind = 'permission' | 'waiting' | 'working' | 'dead';
+
+/** What the Session does now, or the end of its last reply. */
+export interface Activity {
+  type: 'tool' | 'text';
+  title?: string;
+  detail: string;
+  /** Original text, for the tooltip. */
+  full?: string;
+}
+
+/** One Card's data, with every text already localized and formatted. */
+export interface CardData {
+  id: string;
+  kind: Kind;
+  name: string;
+  title: string;
+  stateLabel: string;
+  duration: string;
+  prompt: string;
+  promptTitle: string;
+  recap?: { text: string; title: string };
+  activity?: Activity & { tip: string };
+  context?: { pct: number; level: 'low' | 'mid' | 'high'; label: string; title: string };
+  agents: number;
+  agentsTitle: string;
+  model: string;
+  folder: string;
+  folderTitle: string;
+  branch: string;
+  age: string;
+  ageTitle: string;
+  active: boolean;
+  /** JSON for data-vscode-context: the native card menu reads it. */
+  menu: string;
+}
+
+/** Extension -> webview. */
+export interface SessionsMessage {
+  type: 'sessions';
+  empty: string;
+  newLabel: string;
+  items: CardData[];
+}
+
+/** Webview -> extension. */
+export type WebviewMessage = { type: 'ready' } | { type: 'new' } | { type: 'focus'; id: string };
+
+/** Context object of the native card menu (see CardData.menu). VS Code passes it to the card commands. */
+export interface CardMenuContext {
+  webviewSection: 'card';
+  sessionId: string;
+  sessionKind: Kind;
+  preventDefaultContextMenuItems: true;
+}

@@ -63,9 +63,27 @@ Only Claude Code sessions show as cards. The other agents run in their terminal,
 ## Install
 
 ```sh
+npm install
 npx @vscode/vsce package
 code --install-extension giardino-rosa-0.5.0.vsix
 ```
+
+## Develop
+
+The source is TypeScript, in `src/`; the build goes to `out/`.
+
+- `src/extension.ts`: the extension host side (Node).
+- `src/webview/sessions.ts`: the script of the sessions view (browser), with its own `tsconfig.json`.
+- `src/protocol.d.ts`: the messages between the two sides. Types only.
+
+```sh
+npm install
+npm run compile    # build both sides
+npm run typecheck  # check types without building
+npm test           # build, then run the tests in src/test
+```
+
+Press F5 in VS Code to open an Extension Development Host with the extension.
 
 ## Exact context percentage
 

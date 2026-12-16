@@ -5,15 +5,125 @@
 //   ~/.claude/projects/<slug>/<id>.jsonl      transcript: model, branch, last request, last activity, Topic, Recap,
 //                                             context % fallback
 //   ~/.claude/projects/<slug>/<id>/subagents  subagent transcripts, for the active agent count
-'use strict';
 
-const vscode = require('vscode');
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
-const crypto = require('crypto');
-const { execFile } = require('child_process');
-const { compact } = require('./compact');
+import * as vscode from 'vscode';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
+import * as crypto from 'crypto';
+import { execFile } from 'child_process';
+import { compact } from './compact';
+import type { Activity, CardData, CardMenuContext, Kind, SessionsMessage, WebviewMessage } from './protocol';
+
+/** One record of ~/.claude/sessions/<pid>.json. Only the fields the view reads. */
+interface RegistrySession {
+  pid: number;
+  sessionId: string;
+  cwd: string;
+  name?: string;
+  status?: string;
+  statusUpdatedAt?: number;
+  updatedAt?: number;
+  startedAt?: number;
+  version?: string;
+}
+
+/** Text for a Card: `text` is the Compact text, `full` the original for the tooltip. */
+interface CardText {
+  text: string;
+  full: string;
+}
+
+/** What the transcript tail says about a Session. A field is undefined when the tail does not have it. */
+interface TranscriptInfo {
+  branch?: string;
+  tokens?: number;
+  model?: string;
+  prompt?: CardText;
+  activity?: Activity;
+  reply?: CardText;
+  /** The Fresh Recap, or null when a request came after the last Recap. */
+  recap?: CardText | null;
+  topic?: string;
+}
+
+interface ContextUsage {
+  pct: number;
+  exact: boolean;
+  window?: number;
+}
+
+/** A live Session of this window and what is known about it. */
+interface SessionItem {
+  session: RegistrySession;
+  terminal: vscode.Terminal | undefined;
+  alive: boolean;
+  kind: Kind;
+  info: TranscriptInfo | undefined;
+  context: ContextUsage | undefined;
+  agents: number;
+}
+
+interface KindChange {
+  item: SessionItem;
+  from: Kind;
+  to: Kind;
+}
+
+interface Agent {
+  id: string;
+  label: string;
+  vendor: string;
+  command: string;
+  /** Executable looked up on PATH (known agents only). */
+  bin?: string;
+  variant?: 'continue';
+  path?: string;
+}
+
+/** One entry of the giardinoRosa.agents setting. */
+interface CustomAgentSetting {
+  label?: string;
+  command?: string;
+  description?: string;
+}
+
+/** The content blocks of a transcript message that the view reads. */
+interface ContentBlock {
+  type: string;
+  text?: string;
+  name?: string;
+  input?: ToolInput;
+}
+
+type ToolInput = Partial<
+  Record<
+    | 'description'
+    | 'file_path'
+    | 'notebook_path'
+    | 'pattern'
+    | 'query'
+    | 'url'
+    | 'skill'
+    | 'subject'
+    | 'command'
+    | 'prompt',
+    string
+  >
+>;
+
+/** One line of a transcript (.jsonl). Only the fields the view reads. */
+interface TranscriptLine {
+  type?: string;
+  isSidechain?: boolean;
+  isMeta?: boolean;
+  message?: {
+    id?: string;
+    model?: string;
+    content?: string | ContentBlock[];
+    usage?: { input_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number };
+  };
+}
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const SESSIONS_DIR = path.join(CLAUDE_DIR, 'sessions');
@@ -28,7 +138,7 @@ const FULL_MAX = 1000; // longest original text in a card tooltip
 
 // Agent CLIs the launcher knows. `bin` is looked up on PATH; only the ones found show.
 // More can be added with the giardinoRosa.agents setting.
-const KNOWN_AGENTS = [
+const KNOWN_AGENTS: Agent[] = [
   { id: 'claude', label: 'Claude Code', vendor: 'Anthropic', bin: 'claude', command: 'claude' },
   { id: 'claude-continue', label: 'Claude Code', vendor: 'Anthropic', bin: 'claude', command: 'claude --continue', variant: 'continue' },
   { id: 'gemini', label: 'Gemini CLI', vendor: 'Google', bin: 'gemini', command: 'gemini' },
@@ -43,9 +153,9 @@ const KNOWN_AGENTS = [
 ];
 
 // Order in the list: what needs you first.
-const RANK = { permission: 0, waiting: 1, working: 2, dead: 3 };
+const RANK: Record<Kind, number> = { permission: 0, waiting: 1, working: 2, dead: 3 };
 
-function readJson(file) {
+function readJson<T>(file: string): T | undefined {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
@@ -53,17 +163,17 @@ function readJson(file) {
   }
 }
 
-function isAlive(pid) {
+function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
   } catch (e) {
-    return e.code === 'EPERM';
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 
 // Session status from the registry -> one of the four kinds above.
-function kindOf(status, alive) {
+function kindOf(status: string | undefined, alive: boolean): Kind {
   if (!alive) return 'dead';
   const s = String(status || '').toLowerCase();
   if (s === 'busy' || s === 'running' || s === 'working') return 'working';
@@ -71,7 +181,7 @@ function kindOf(status, alive) {
   return 'waiting';
 }
 
-function formatDuration(ms) {
+function formatDuration(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -81,67 +191,68 @@ function formatDuration(ms) {
 }
 
 // Minutes resolution, for the session age.
-function formatAge(ms) {
+function formatAge(ms: number): string {
   const m = Math.max(0, Math.floor(ms / 60000));
   if (m < 1) return '<1m';
   if (m < 60) return `${m}m`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
 }
 
-function formatWindow(tokens) {
+function formatWindow(tokens: number | undefined): string {
   if (!tokens) return '';
   return tokens >= 1000000 ? `${+(tokens / 1000000).toFixed(1)}M` : `${Math.round(tokens / 1000)}k`;
 }
 
 // claude-opus-5-5 -> Opus 5.5; anything else unchanged.
-function modelName(model) {
+function modelName(model: string | undefined): string {
   const m = /claude-([a-z]+)-(\d+)(?:-(\d+))?/i.exec(model || '');
   if (!m) return model || '';
   return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? '.' + m[3] : ''}`;
 }
 
-function projectSlug(cwd) {
+function projectSlug(cwd: string): string {
   return String(cwd).replace(/[^a-zA-Z0-9]/g, '-');
 }
 
-function transcriptPath(session) {
+function transcriptPath(session: RegistrySession): string {
   return path.join(PROJECTS_DIR, projectSlug(session.cwd), `${session.sessionId}.jsonl`);
 }
 
 // Name on the card: the session name (/rename), else the Topic, else the folder, else the start of the id.
-function sessionName(s, info) {
+function sessionName(s: RegistrySession, info: TranscriptInfo | undefined): string {
   return s.name || (info && info.topic) || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
 }
 
-function stateLabelOf(kind) {
-  return {
+function stateLabelOf(kind: Kind): string {
+  const labels: Record<Kind, string> = {
     working: vscode.l10n.t('Working'),
     waiting: vscode.l10n.t('Waiting for you'),
     permission: vscode.l10n.t('Needs permission'),
     dead: vscode.l10n.t('Process down'),
-  }[kind];
+  };
+  return labels[kind];
 }
 
-function clip(text) {
+function clip(text: string): string {
   const t = String(text).replace(/\s+/g, ' ').trim();
   return t.length > TEXT_MAX ? t.slice(0, TEXT_MAX - 1) + '…' : t;
 }
 
 // Text for a card: `text` is the Compact text, `full` the original for the tooltip.
-function cardText(raw) {
+function cardText(raw: string): CardText {
   const full = cut(String(raw).replace(/\s+/g, ' '), FULL_MAX);
   return { text: clip(compact(full)), full };
 }
 
 // The same text, whole.
-function promptRaw(content) {
+function promptRaw(content: string | ContentBlock[] | undefined): string {
   let text = '';
   if (typeof content === 'string') text = content;
   else if (Array.isArray(content)) {
     if (content.some((b) => b && b.type === 'tool_result')) return '';
     text = content
       .filter((b) => b && b.type === 'text')
-      .map((b) => b.text)
+      .map((b) => b.text || '')
       .join(' ');
   }
   text = text.trim();
@@ -151,7 +262,7 @@ function promptRaw(content) {
 
 // Last paragraph of a reply, light markdown removed: usually the question for the person.
 // Single underscores stay: they are part of identifiers.
-function replyText(text) {
+function replyText(text: string): CardText {
   const paras = String(text)
     .split(/\n\s*\n/)
     .map((p) => p.trim())
@@ -165,13 +276,13 @@ function replyText(text) {
   );
 }
 
-function toolLabel(name) {
+function toolLabel(name: string | undefined): string {
   const parts = String(name).split('__'); // mcp__server__tool -> tool
   return parts[parts.length - 1];
 }
 
-function toolDetail(input) {
-  const i = input || {};
+function toolDetail(input: ToolInput | undefined): string {
+  const i: ToolInput = input || {};
   const d =
     i.description ||
     (i.file_path && path.basename(i.file_path)) ||
@@ -189,9 +300,9 @@ function toolDetail(input) {
 }
 
 // What the transcript tail says about the session. Cached by file mtime.
-const transcriptCache = new Map();
-function transcriptInfo(file) {
-  let mtime;
+const transcriptCache = new Map<string, { mtime: number; value: TranscriptInfo }>();
+function transcriptInfo(file: string): TranscriptInfo | undefined {
+  let mtime: number;
   try {
     mtime = fs.statSync(file).mtimeMs;
   } catch {
@@ -209,9 +320,9 @@ function transcriptInfo(file) {
 // Reads only the last 512 KB, newest line first, and stops when every field is found.
 // Only lines that can hold a missing field are parsed.
 // recap: the Fresh Recap, or null when a request came after the last Recap (it describes a past state).
-function readTranscriptTail(file) {
-  let fd;
-  const out = {};
+function readTranscriptTail(file: string): TranscriptInfo {
+  let fd: number | undefined;
+  const out: TranscriptInfo = {};
   try {
     fd = fs.openSync(file, 'r');
     const size = fs.fstatSync(fd).size;
@@ -272,7 +383,7 @@ function readTranscriptTail(file) {
       const wantAssistant =
         (out.activity === undefined || out.reply === undefined) && line.includes('"type":"assistant"');
       if (wantUsage || wantUser || wantAssistant) {
-        let j;
+        let j: TranscriptLine | undefined;
         try {
           j = JSON.parse(line);
         } catch {
@@ -327,19 +438,19 @@ function readTranscriptTail(file) {
 }
 
 // Rough window size for the fallback only; the status line copy carries the exact one.
-function guessWindow(model) {
-  return /\[1m\]|opus-5|sonnet-5|fable/i.test(model) ? 1000000 : 200000;
+function guessWindow(model: string | undefined): number {
+  return /\[1m\]|opus-5|sonnet-5|fable/i.test(model || '') ? 1000000 : 200000;
 }
 
-function contextPercent(session, info) {
-  const exact = readJson(path.join(STATE_DIR, `${session.sessionId}.json`));
+function contextPercent(session: RegistrySession, info: TranscriptInfo | undefined): ContextUsage | undefined {
+  const exact = readJson<{ pct?: unknown; window?: number }>(path.join(STATE_DIR, `${session.sessionId}.json`));
   if (exact && typeof exact.pct === 'number') return { pct: exact.pct, exact: true, window: exact.window };
   if (!info || info.tokens === undefined) return undefined;
   const window = guessWindow(info.model);
   return { pct: (info.tokens / window) * 100, exact: false, window };
 }
 
-function activeAgents(session) {
+function activeAgents(session: RegistrySession): number {
   const dir = path.join(PROJECTS_DIR, projectSlug(session.cwd), session.sessionId, 'subagents');
   let n = 0;
   try {
@@ -355,10 +466,10 @@ function activeAgents(session) {
 }
 
 // pid -> parent pid for every process on the machine.
-function readProcessTable() {
+function readProcessTable(): Promise<Map<number, number>> {
   return new Promise((resolve) => {
-    const done = (err, out) => {
-      const table = new Map();
+    const done = (err: Error | null, out: string) => {
+      const table = new Map<number, number>();
       if (!err) {
         for (const line of String(out).split(/\r?\n/)) {
           const m = line.trim().match(/^(\d+)\s+(\d+)$/);
@@ -387,7 +498,7 @@ function readProcessTable() {
 
 // Full path of an executable on PATH, or undefined. Also looks in the usual per-user install folders,
 // because the extension host can have an older PATH than a new terminal.
-function findOnPath(bin) {
+function findOnPath(bin: string): string | undefined {
   const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
   dirs.push(path.join(os.homedir(), '.local', 'bin'));
   if (process.platform === 'win32' && process.env.APPDATA) dirs.push(path.join(process.env.APPDATA, 'npm'));
@@ -409,14 +520,15 @@ function findOnPath(bin) {
 }
 
 // Agents the launcher offers: the known CLIs found on PATH, then the ones from the setting.
-function availableAgents() {
-  const found = new Map();
-  const out = [];
+function availableAgents(): Agent[] {
+  const found = new Map<string, string | undefined>();
+  const out: Agent[] = [];
   for (const a of KNOWN_AGENTS) {
-    if (!found.has(a.bin)) found.set(a.bin, findOnPath(a.bin));
-    if (found.get(a.bin)) out.push({ ...a, path: found.get(a.bin) });
+    const bin = a.bin || a.command;
+    if (!found.has(bin)) found.set(bin, findOnPath(bin));
+    if (found.get(bin)) out.push({ ...a, path: found.get(bin) });
   }
-  const custom = vscode.workspace.getConfiguration('giardinoRosa').get('agents') || [];
+  const custom = vscode.workspace.getConfiguration('giardinoRosa').get<CustomAgentSetting[]>('agents') || [];
   for (const c of custom) {
     if (c && typeof c.command === 'string' && c.command.trim()) {
       out.push({ id: `custom:${c.command}`, label: c.label || c.command, vendor: c.description || '', command: c.command });
@@ -427,15 +539,15 @@ function availableAgents() {
 
 // The agent of the giardinoRosa.defaultAgent setting: a known id (claude, codex…), or the
 // label or command of a custom agent. Undefined when the setting is empty or the agent is not found.
-function defaultAgent(agents) {
-  const want = String(vscode.workspace.getConfiguration('giardinoRosa').get('defaultAgent', '') || '').trim();
+function defaultAgent(agents: Agent[]): Agent | undefined {
+  const want = String(vscode.workspace.getConfiguration('giardinoRosa').get<string>('defaultAgent', '') || '').trim();
   if (!want) return undefined;
   return agents.find((a) => a.id === want || (a.id.startsWith('custom:') && (a.label === want || a.command === want)));
 }
 
 // Start an agent in a new terminal. Without ask, it uses the default agent and the only
 // workspace folder when there are, and asks only for what is missing. With ask, it always asks.
-async function newSession({ ask = false } = {}) {
+async function newSession({ ask = false }: { ask?: boolean } = {}): Promise<void> {
   const agents = availableAgents();
   if (!agents.length) {
     vscode.window.showInformationMessage(
@@ -455,14 +567,15 @@ async function newSession({ ask = false } = {}) {
   );
   if (!agent) return;
 
-  const other = { label: `$(folder-opened) ${vscode.l10n.t('Other folder…')}`, other: true };
-  const folders = (vscode.workspace.workspaceFolders || []).map((f) => ({
+  type FolderPick = vscode.QuickPickItem & { uri?: vscode.Uri; other?: boolean };
+  const other: FolderPick = { label: `$(folder-opened) ${vscode.l10n.t('Other folder…')}`, other: true };
+  const folders = (vscode.workspace.workspaceFolders || []).map((f): FolderPick => ({
     label: `$(root-folder) ${f.name}`,
     description: f.uri.fsPath,
     uri: f.uri,
   }));
-  let cwd;
-  const pick = !ask && folders.length === 1 ? folders[0] : await vscode.window.showQuickPick(folders.concat(other), {
+  let cwd: vscode.Uri;
+  const pick: FolderPick | undefined = !ask && folders.length === 1 ? folders[0] : await vscode.window.showQuickPick(folders.concat(other), {
     title: vscode.l10n.t('New agent session'),
     placeHolder: vscode.l10n.t('In which folder?'),
   });
@@ -476,7 +589,8 @@ async function newSession({ ask = false } = {}) {
     });
     if (!chosen || !chosen.length) return;
     cwd = chosen[0];
-  } else cwd = pick.uri;
+  } else if (pick.uri) cwd = pick.uri;
+  else return;
 
   const terminal = vscode.window.createTerminal({
     name: `${agent.agent.label} · ${path.basename(cwd.fsPath)}`,
@@ -491,8 +605,8 @@ async function newSession({ ask = false } = {}) {
 // Where a new session's terminal opens. Setting giardinoRosa.sessionLocation:
 // "panel" (terminal panel), "split" (next to the active terminal), "editor" (editor area,
 // active group), "editorBeside" (editor area, beside the active editor).
-function terminalLocation() {
-  const where = vscode.workspace.getConfiguration('giardinoRosa').get('sessionLocation', 'panel');
+function terminalLocation(): vscode.TerminalOptions['location'] {
+  const where = vscode.workspace.getConfiguration('giardinoRosa').get<string>('sessionLocation', 'panel');
   if (where === 'editor') return { viewColumn: vscode.ViewColumn.Active };
   if (where === 'editorBeside') return { viewColumn: vscode.ViewColumn.Beside };
   if (where === 'split' && vscode.window.activeTerminal) return { parentTerminal: vscode.window.activeTerminal };
@@ -500,7 +614,7 @@ function terminalLocation() {
 }
 
 // Ends the process and every child it started (tool commands, MCP servers).
-function killTree(pid) {
+function killTree(pid: number): Promise<void> {
   return new Promise((resolve) => {
     if (process.platform === 'win32') {
       execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10000 }, () => resolve());
@@ -519,9 +633,9 @@ function killTree(pid) {
 const HISTORY_PROMPTS = 3;
 const HISTORY_PROMPT_MAX = 1500;
 const HISTORY_REPLY_MAX = 4000;
-function readHistory(file) {
-  const out = { prompts: [], reply: '' };
-  let fd;
+function readHistory(file: string): { prompts: string[]; reply: string } {
+  const out = { prompts: [] as string[], reply: '' };
+  let fd: number | undefined;
   try {
     fd = fs.openSync(file, 'r');
     const size = fs.fstatSync(fd).size;
@@ -529,14 +643,14 @@ function readHistory(file) {
     const buf = Buffer.alloc(len);
     fs.readSync(fd, buf, 0, len, size - len);
     const lines = buf.toString('utf8').split('\n');
-    let replyId; // message id of the last reply: one reply can span several lines
+    let replyId: string | undefined; // message id of the last reply: one reply can span several lines
     let replyDone = false;
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i];
       const isUser = line.includes('"type":"user"') && !line.includes('"tool_result"');
       const isAssistant = !replyDone && line.includes('"type":"assistant"');
       if (!isUser && !isAssistant) continue;
-      let j;
+      let j: TranscriptLine | undefined;
       try {
         j = JSON.parse(line);
       } catch {
@@ -550,7 +664,7 @@ function readHistory(file) {
       } else if (j.type === 'assistant' && !replyDone && Array.isArray(j.message.content)) {
         const text = j.message.content
           .filter((b) => b && b.type === 'text' && b.text && b.text.trim())
-          .map((b) => b.text.trim())
+          .map((b) => (b.text || '').trim())
           .join('\n\n');
         if (!text) {
           if (replyId && j.message.id !== replyId) replyDone = true;
@@ -571,15 +685,15 @@ function readHistory(file) {
   return out;
 }
 
-function cut(text, max) {
+function cut(text: string, max: number): string {
   const t = String(text).trim();
   return t.length > max ? t.slice(0, max - 1) + '…' : t;
 }
 
 // Markdown summary of a session, to paste in another session, a chat or a ticket. Local data only.
-function compactContext(it) {
+function compactContext(it: SessionItem): string {
   const s = it.session;
-  const info = it.info || {};
+  const info: TranscriptInfo = it.info || {};
   const history = readHistory(transcriptPath(s));
   const state = stateLabelOf(it.kind);
   const since =
@@ -615,7 +729,7 @@ function compactContext(it) {
 
 // Types text into the session's terminal and submits it. Text and Enter go in two writes:
 // Claude Code reads one fast write with a line break as a paste and does not submit it.
-function typeInTerminal(terminal, text) {
+function typeInTerminal(terminal: vscode.Terminal, text: string): void {
   terminal.show(false);
   terminal.sendText(text, false);
   setTimeout(() => terminal.sendText('\r', false), 150);
@@ -626,12 +740,12 @@ function typeInTerminal(terminal, text) {
 // menus["webview/context"], and each card carries a data-vscode-context attribute (see cardOf).
 // So it looks like every other VS Code menu, follows the theme and works with the keyboard
 // (Shift+F10 or the menu key on a focused card). VS Code passes the card's context object as the argument.
-function registerCardCommands(context, model) {
-  const card = (fn) => (ctx) => {
+function registerCardCommands(context: vscode.ExtensionContext, model: SessionsModel): void {
+  const card = (fn: (it: SessionItem) => unknown) => (ctx: CardMenuContext | undefined) => {
     const it = ctx && model.find(ctx.sessionId);
-    if (it) return fn(it);
+    return it ? fn(it) : undefined;
   };
-  const copied = (what) => vscode.window.setStatusBarMessage(`$(check) ${what}`, 2500);
+  const copied = (what: string) => vscode.window.setStatusBarMessage(`$(check) ${what}`, 2500);
 
   context.subscriptions.push(
     vscode.commands.registerCommand(
@@ -711,7 +825,7 @@ function registerCardCommands(context, model) {
 
 // Confirm, then close the session; with withTerminal, its terminal too.
 // A session whose process is down only has its terminal to close.
-async function closeSession(model, id, withTerminal) {
+async function closeSession(model: SessionsModel, id: string, withTerminal: boolean): Promise<void> {
   const it = model.find(id);
   if (!it) return;
   const s = it.session;
@@ -747,40 +861,38 @@ async function closeSession(model, id, withTerminal) {
 
 // The live sessions of this window and what is known about each.
 class SessionsModel {
-  constructor() {
-    this._onDidChange = new vscode.EventEmitter();
-    this.onDidChange = this._onDidChange.event;
-    this.items = [];
-    this.procTable = new Map();
-    this.procTableAt = 0;
-    this.procTablePids = '';
-    this.pidToTerminal = new Map(); // claude pid -> vscode.Terminal
-    this.loading = undefined;
-    this.lastKinds = new Map(); // session id -> kind at the previous update, to detect changes
-    this._onDidChangeKind = new vscode.EventEmitter();
-    this.onDidChangeKind = this._onDidChangeKind.event; // { item, from, to }
-  }
+  private readonly _onDidChange = new vscode.EventEmitter<void>();
+  readonly onDidChange = this._onDidChange.event;
+  private readonly _onDidChangeKind = new vscode.EventEmitter<KindChange>();
+  readonly onDidChangeKind = this._onDidChangeKind.event;
+  items: SessionItem[] = [];
+  private procTable = new Map<number, number>();
+  procTableAt = 0;
+  private procTablePids = '';
+  private readonly pidToTerminal = new Map<number, vscode.Terminal>(); // claude pid -> terminal
+  private loading: Promise<void> | undefined;
+  private readonly lastKinds = new Map<string, Kind>(); // session id -> kind at the previous update, to detect changes
 
   // Re-read everything and rebuild the list.
-  async reload() {
+  async reload(): Promise<void> {
     if (this.loading) return this.loading;
     this.loading = this._reload().finally(() => (this.loading = undefined));
     return this.loading;
   }
 
-  async _reload() {
-    let files = [];
+  private async _reload(): Promise<void> {
+    let files: string[] = [];
     try {
       files = fs.readdirSync(SESSIONS_DIR).filter((f) => f.endsWith('.json'));
     } catch {
       // folder missing: no sessions
     }
     const all = files
-      .map((f) => readJson(path.join(SESSIONS_DIR, f)))
-      .filter((s) => s && typeof s.pid === 'number' && s.sessionId);
+      .map((f) => readJson<RegistrySession>(path.join(SESSIONS_DIR, f)))
+      .filter((s): s is RegistrySession => !!s && typeof s.pid === 'number' && !!s.sessionId);
     // A killed process leaves its registry file behind. After "Resume" the same session id
     // shows twice: keep the live one.
-    const byId = new Map();
+    const byId = new Map<string, RegistrySession>();
     for (const s of all) {
       const prev = byId.get(s.sessionId);
       if (!prev || (!isAlive(prev.pid) && isAlive(s.pid))) byId.set(s.sessionId, s);
@@ -791,13 +903,23 @@ class SessionsModel {
 
     this.items = sessions
       .filter((s) => this.pidToTerminal.has(s.pid))
-      .map((s) => ({ session: s, terminal: this.pidToTerminal.get(s.pid) }));
+      .map(
+        (s): SessionItem => ({
+          session: s,
+          terminal: this.pidToTerminal.get(s.pid),
+          alive: true,
+          kind: 'waiting',
+          info: undefined,
+          context: undefined,
+          agents: 0,
+        })
+      );
     this.refreshDerived();
   }
 
   // Which terminal of this window each claude pid runs in (walks up the process tree).
-  async _mapTerminals(pids) {
-    const terminals = new Map();
+  private async _mapTerminals(pids: number[]): Promise<void> {
+    const terminals = new Map<number, vscode.Terminal>();
     await Promise.all(
       vscode.window.terminals.map(async (t) => {
         const pid = await t.processId;
@@ -822,10 +944,11 @@ class SessionsModel {
         this.pidToTerminal.set(pid, before);
         continue;
       }
-      let p = pid;
+      let p: number | undefined = pid;
       for (let depth = 0; p && depth < 16; depth++) {
-        if (terminals.has(p)) {
-          this.pidToTerminal.set(pid, terminals.get(p));
+        const terminal = terminals.get(p);
+        if (terminal) {
+          this.pidToTerminal.set(pid, terminal);
           break;
         }
         p = this.procTable.get(p);
@@ -834,9 +957,9 @@ class SessionsModel {
   }
 
   // Cheap per-tick update: liveness, transcript, %, agents. No process tree walk.
-  refreshDerived() {
+  refreshDerived(): void {
     for (const it of this.items) {
-      const fresh = readJson(path.join(SESSIONS_DIR, `${it.session.pid}.json`));
+      const fresh = readJson<RegistrySession>(path.join(SESSIONS_DIR, `${it.session.pid}.json`));
       if (fresh) it.session = fresh;
       it.alive = isAlive(it.session.pid);
       it.kind = kindOf(it.session.status, it.alive);
@@ -845,7 +968,7 @@ class SessionsModel {
       it.agents = activeAgents(it.session);
     }
     // A session seen for the first time only records its kind: no event for sessions already open.
-    const changes = [];
+    const changes: KindChange[] = [];
     for (const it of this.items) {
       const id = it.session.sessionId;
       const from = this.lastKinds.get(id);
@@ -863,19 +986,19 @@ class SessionsModel {
     for (const c of changes) this._onDidChangeKind.fire(c);
   }
 
-  waitingCount() {
+  waitingCount(): number {
     return this.items.filter((i) => i.kind === 'waiting' || i.kind === 'permission').length;
   }
 
-  find(id) {
+  find(id: string): SessionItem | undefined {
     return this.items.find((i) => i.session.sessionId === id);
   }
 }
 
 // One card's data, with every text already localized and formatted.
-function cardOf(it) {
+function cardOf(it: SessionItem): CardData {
   const s = it.session;
-  const info = it.info || {};
+  const info: TranscriptInfo = it.info || {};
   const now = Date.now();
   const name = sessionName(s, it.info);
   const stateLabel = stateLabelOf(it.kind);
@@ -884,14 +1007,14 @@ function cardOf(it) {
   // working: the step in progress; waiting: the end of the last reply; permission: the tool that asks.
   // Texts are Compact text; the tooltips carry the original.
   const recap = it.kind === 'waiting' && info.recap ? { text: info.recap.text, title: info.recap.full } : undefined;
-  let activity;
+  let activity: Activity | undefined;
   if (recap) activity = undefined;
   else if (it.kind === 'working') activity = info.activity;
   else if (it.kind === 'waiting' && info.reply) activity = { type: 'text', detail: info.reply.text, full: info.reply.full };
   else if (it.kind === 'permission' && info.activity && info.activity.type === 'tool') activity = info.activity;
   const prompt = !recap && info.prompt ? info.prompt : undefined;
 
-  let context;
+  let context: CardData['context'];
   if (it.context) {
     const pct = Math.max(0, Math.min(100, it.context.pct));
     const win = formatWindow(it.context.window);
@@ -939,23 +1062,25 @@ function cardOf(it) {
       sessionId: s.sessionId,
       sessionKind: it.kind,
       preventDefaultContextMenuItems: true,
-    }),
+    } satisfies CardMenuContext),
   };
 }
 
-class SessionsView {
-  constructor(context, model) {
-    this.context = context;
-    this.model = model;
-    this.view = undefined;
-  }
+class SessionsView implements vscode.WebviewViewProvider {
+  private view: vscode.WebviewView | undefined;
 
-  resolveWebviewView(view) {
+  constructor(
+    private readonly context: vscode.ExtensionContext,
+    private readonly model: SessionsModel
+  ) {}
+
+  resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
     const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
-    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
-    view.webview.html = this._html(view.webview, media);
-    view.webview.onDidReceiveMessage((msg) => {
+    const scripts = vscode.Uri.joinPath(this.context.extensionUri, 'out', 'webview');
+    view.webview.options = { enableScripts: true, localResourceRoots: [media, scripts] };
+    view.webview.html = this._html(view.webview, media, scripts);
+    view.webview.onDidReceiveMessage((msg: WebviewMessage | undefined) => {
       if (!msg) return;
       if (msg.type === 'ready') this.post();
       if (msg.type === 'focus') {
@@ -969,26 +1094,27 @@ class SessionsView {
     this.updateBadge();
   }
 
-  post() {
+  post(): void {
     if (!this.view || !this.view.visible) return;
-    this.view.webview.postMessage({
+    const msg: SessionsMessage = {
       type: 'sessions',
       empty: vscode.l10n.t('No Claude Code sessions are running in the terminals of this window.'),
       newLabel: vscode.l10n.t('New session'),
       items: this.model.items.map(cardOf),
-    });
+    };
+    this.view.webview.postMessage(msg);
   }
 
-  updateBadge() {
+  updateBadge(): void {
     if (!this.view) return;
     const n = this.model.waitingCount();
     this.view.badge = n ? { value: n, tooltip: vscode.l10n.t('{0} sessions waiting for you', n) } : undefined;
   }
 
-  _html(webview, media) {
+  private _html(webview: vscode.Webview, media: vscode.Uri, scripts: vscode.Uri): string {
     const nonce = crypto.randomBytes(16).toString('base64');
     const css = webview.asWebviewUri(vscode.Uri.joinPath(media, 'sessions.css'));
-    const js = webview.asWebviewUri(vscode.Uri.joinPath(media, 'sessions.js'));
+    const js = webview.asWebviewUri(vscode.Uri.joinPath(scripts, 'sessions.js'));
     return `<!DOCTYPE html>
 <html lang="${vscode.env.language}">
 <head>
@@ -1000,7 +1126,7 @@ class SessionsView {
 <body data-vscode-context='{"webviewSection":"list","preventDefaultContextMenuItems":true}'>
   <main id="list" class="list" aria-live="polite"></main>
   <div id="empty" class="empty" hidden></div>
-  <script nonce="${nonce}" src="${js}"></script>
+  <script type="module" nonce="${nonce}" src="${js}"></script>
 </body>
 </html>`;
   }
@@ -1008,18 +1134,18 @@ class SessionsView {
 
 // A notification when a session starts to need you. Setting giardinoRosa.notifications:
 // "all" (waits for you or needs permission), "permission" (only permission), "off".
-function notifyChange({ item, from, to }) {
+function notifyChange({ item, from, to }: KindChange): void {
   if (to !== 'waiting' && to !== 'permission') return;
   if (to === 'waiting' && from !== 'working') return; // only a finished turn, not permission -> waiting
-  const mode = vscode.workspace.getConfiguration('giardinoRosa').get('notifications', 'all');
+  const mode = vscode.workspace.getConfiguration('giardinoRosa').get<string>('notifications', 'all');
   if (mode === 'off' || (mode === 'permission' && to !== 'permission')) return;
   // You already look at it: the window has focus and its terminal is the active one.
   if (vscode.window.state.focused && vscode.window.activeTerminal === item.terminal) return;
 
-  const info = item.info || {};
+  const info: TranscriptInfo = item.info || {};
   const name = sessionName(item.session, info);
   const go = vscode.l10n.t('Go to terminal');
-  let message;
+  let message: string;
   if (to === 'permission') {
     const a = info.activity && info.activity.type === 'tool' ? info.activity : undefined;
     message = a
@@ -1036,7 +1162,7 @@ function notifyChange({ item, from, to }) {
   });
 }
 
-function activate(context) {
+export function activate(context: vscode.ExtensionContext): void {
   const model = new SessionsModel();
   const view = new SessionsView(context, model);
   context.subscriptions.push(vscode.window.registerWebviewViewProvider('giardinoRosa.sessions', view));
@@ -1049,7 +1175,7 @@ function activate(context) {
   registerCardCommands(context, model);
 
   // Debounced full reload when files or terminals change.
-  let reloadTimer;
+  let reloadTimer: NodeJS.Timeout | undefined;
   const scheduleReload = () => {
     clearTimeout(reloadTimer);
     reloadTimer = setTimeout(() => model.reload(), 300);
@@ -1088,6 +1214,4 @@ function activate(context) {
   model.reload();
 }
 
-function deactivate() {}
-
-module.exports = { activate, deactivate };
+export function deactivate(): void {}
