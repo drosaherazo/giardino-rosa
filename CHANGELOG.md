@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Antigravity CLI** sessions (`agy`) show as cards, next to the Claude Code ones. A card shows the state (working, waiting for you, stalled, process down), the conversation title or the summary that Antigravity writes, the model, the folder and the age. The logo of the service (Claude Code or Antigravity) is next to the name of each card.
+- The card menu of an Antigravity session copies its conversation ID and its resume command (`agy --conversation <id>`), and resumes it when the process is down. **Open transcript** and **Send /compact** are for Claude Code only.
+- The launcher finds the Antigravity CLI on `PATH`: new session, or continue the last one (`antigravity` and `antigravity-continue` for `giardinoRosa.defaultAgent`).
+- The rose of the empty view is the new rose of the activity bar.
+- A Claude Code card shows the model from the start of the session, and the new model right after `/model`. This needs the new `scripts/statusline-snippet.js` in your status line script: paste it again if you have the old one.
+
 ## 0.7.0
 
 - New state **Stalled**: a session that waits for your reply or for a permission for 10 minutes or more. Its card gets its own color and dims; the label tells if it waits for a permission. The `giardinoRosa.stalledAfterMinutes` setting changes the minutes; `0` turns it off. There is no notification when a session becomes stalled.

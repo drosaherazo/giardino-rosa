@@ -16,6 +16,7 @@
     "claude code",
     "sessions",
     "agents",
+    "antigravity",
     "gemini",
     "codex",
     "launcher"
@@ -173,17 +174,17 @@
         },
         {
           "command": "giardinoRosa.card.copyId",
-          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card'",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionHasId",
           "group": "2_copy@2"
         },
         {
           "command": "giardinoRosa.card.copyResume",
-          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card'",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionHasId",
           "group": "2_copy@3"
         },
         {
           "command": "giardinoRosa.card.openTranscript",
-          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card'",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionService == 'claude'",
           "group": "3_open@1"
         },
         {
@@ -193,12 +194,12 @@
         },
         {
           "command": "giardinoRosa.card.compact",
-          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionWaits == 'reply'",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionWaits == 'reply' && sessionService == 'claude'",
           "group": "4_session@1"
         },
         {
           "command": "giardinoRosa.card.resume",
-          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionKind == 'dead'",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionKind == 'dead' && sessionHasId",
           "group": "4_session@2"
         },
         {
@@ -313,6 +314,8 @@
           "examples": [
             "claude",
             "claude-continue",
+            "antigravity",
+            "antigravity-continue",
             "gemini",
             "codex",
             "copilot",

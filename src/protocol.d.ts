@@ -7,6 +7,9 @@ export type Kind = 'stalled' | 'permission' | 'waiting' | 'working' | 'dead';
 /** What a waiting Session needs: a reply or a permission. A Stalled Session keeps it. */
 export type Waits = 'reply' | 'permission';
 
+/** The agent CLI that runs a Session. */
+export type Service = 'claude' | 'antigravity';
+
 /** Setting giardinoRosa.cardOrder. */
 export type CardOrder = 'static' | 'dynamic';
 
@@ -22,6 +25,9 @@ export interface Activity {
 /** One Card's data, with every text already localized and formatted. */
 export interface CardData {
   id: string;
+  service: Service;
+  /** Name of the service: the tooltip of its logo and part of the card label. */
+  serviceLabel: string;
   kind: Kind;
   name: string;
   title: string;
@@ -48,6 +54,8 @@ export interface CardData {
 /** Extension -> webview. */
 export interface SessionsMessage {
   type: 'sessions';
+  /** Webview URI of the logo of each service. */
+  serviceIcons: Record<Service, string>;
   empty: string;
   newLabel: string;
   items: CardData[];
@@ -59,7 +67,12 @@ export type WebviewMessage = { type: 'ready' } | { type: 'new' } | { type: 'focu
 /** Context object of the native card menu (see CardData.menu). VS Code passes it to the card commands. */
 export interface CardMenuContext {
   webviewSection: 'card';
-  sessionId: string;
+  /** CardData.id. */
+  cardId: string;
+  /** The menu offers only the actions this service has. */
+  sessionService: Service;
+  /** False while an Antigravity Session has no conversation: nothing to copy or resume yet. */
+  sessionHasId: boolean;
   sessionKind: Kind;
   /** Set only while the Session waits; "reply" lets the menu offer /compact. */
   sessionWaits?: Waits;
