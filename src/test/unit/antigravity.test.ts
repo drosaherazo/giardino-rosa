@@ -10,6 +10,7 @@ import * as path from 'path';
 import {
   AgySessions,
   agySnapshot,
+  dropResumed,
   type AgySession,
   SUMMARIES_EVERY_MS,
   getContextUse,
@@ -810,4 +811,49 @@ test('agySnapshot: a permission wait shows the tool that asks as the Activity', 
   assert.deepEqual(s.step, { value: { type: 'tool', title: 'run_command', detail: 'Create a test folder' } });
   const card = buildCard({ ...s, kind: 'permission', waits: 'permission' }, 0, (m) => m);
   assert.deepEqual([card.stateLabel, card.activity!.head, card.activity!.text], ['Needs permission', 'run_command', 'Create a test folder']);
+});
+
+test('AgySessions: a log head read before agy wrote it whole is read again until it names the pid and the folder', async () => {
+  const dir = agyDir();
+  daemon(dir, 12345, 5001);
+  const log = path.join(dir, 'log', 'cli-20261216_090000.log');
+  const full = logHead(12345, 'C:\\one');
+  fs.writeFileSync(log, full.slice(0, full.indexOf('pid 12345') + 'pid 12'.length)); // half of the first line
+  const { s } = sessions(dir, new Map());
+  await s.refresh();
+  assert.equal(s.get(12345)!.cwd, ''); // not bound to pid 12, not known yet
+  fs.writeFileSync(log, full + streaming(A));
+  await s.refresh();
+  assert.deepEqual([s.get(12345)!.cwd, s.get(12345)!.conversationId], ['C:\\one', A]);
+});
+
+test('agySnapshot: a conversation that answered with no summary has no request yet; a failed call could not be read', () => {
+  const asked = agySnapshot(base(), agyRead({ conversationId: A, conversationRead: true }));
+  assert.deepEqual(asked.prompt, missing('no-request'));
+  const failed = agySnapshot(base(), agyRead({ conversationId: A }));
+  assert.deepEqual(failed.prompt, missing('unreadable'));
+});
+
+test('AgySessions: conversationRead follows GetConversation and survives a failed call', async () => {
+  const dir = agyDir();
+  daemon(dir, 100, 5001);
+  fs.writeFileSync(path.join(dir, 'log', 'cli-20261216_090000.log'), logHead(100, 'C:\\one') + streaming(A));
+  const answers = new Map<string, AgyConversation | undefined>([[A, { id: A, running: false }]]);
+  const { s } = sessions(dir, answers);
+  await s.refresh();
+  assert.equal(s.get(100)!.conversationRead, true);
+  answers.set(A, undefined);
+  await s.refresh();
+  assert.equal(s.get(100)!.conversationRead, true);
+});
+
+test('dropResumed: a gone process whose conversation runs again in a new process leaves the list', () => {
+  const gone = agyRead({ pid: 1, conversationId: A, gone: true });
+  const resumed = agyRead({ pid: 2, conversationId: A });
+  const other = agyRead({ pid: 3, conversationId: B, gone: true });
+  const none = agyRead({ pid: 4, gone: true });
+  const r = dropResumed([gone, resumed, other, none]);
+  assert.deepEqual(r.list.map((a) => a.pid), [2, 3, 4]);
+  assert.deepEqual(r.moved, [[1, 2]]);
+  assert.deepEqual(dropResumed([gone]).list.map((a) => a.pid), [1]); // nothing resumed it: it stays, Process down
 });

@@ -93,6 +93,8 @@ export interface AgySession {
   title?: string;
   /** The last request that the person typed (state.summary of GetConversation). It is not a Topic. */
   summary?: string;
+  /** True once GetConversation answered for this conversation: no summary then means no request yet. */
+  conversationRead?: boolean;
   /** 'permission' when the newest step waits for an approval: agy then says RUN_STATE_RUNNING. */
   status: 'busy' | 'idle' | 'permission';
   statusUpdatedAt: number;
@@ -515,6 +517,7 @@ export class AgySessions {
       conversationId,
       title: conv ? conv.title : keep && keep.title,
       summary: conv ? conv.summary : keep && keep.summary,
+      conversationRead: !!conv || !!(keep && keep.conversationRead),
       status,
       statusUpdatedAt: since,
       gone: false,
@@ -591,10 +594,19 @@ export class AgySessions {
     for (const name of names) {
       let entry = this.logs.get(name);
       if (!entry) {
-        const head = readPart(path.join(dir, name), 0, LOG_HEAD_BYTES);
-        if (head === undefined) continue;
-        entry = { ...parseLogHead(head), startedAt: logStartTime(name), offset: 0 };
+        entry = { startedAt: logStartTime(name), offset: 0 };
         this.logs.set(name, entry);
+      }
+      // agy writes the head over its first second: read it again until it names the pid and the folder.
+      // Only complete lines: a half-written "pid 12" must not bind the log to pid 12.
+      if (entry.pid === undefined || entry.cwd === undefined) {
+        const head = readPart(path.join(dir, name), 0, LOG_HEAD_BYTES);
+        const end = head === undefined ? -1 : head.lastIndexOf('\n');
+        if (end >= 0) {
+          const h = parseLogHead(head!.slice(0, end + 1));
+          if (entry.pid === undefined) entry.pid = h.pid;
+          if (entry.cwd === undefined) entry.cwd = h.cwd;
+        }
       }
       if (entry.pid === undefined || !pids.has(entry.pid)) continue;
       readNew(path.join(dir, name), entry);
@@ -665,7 +677,7 @@ export function agySnapshot(base: SessionSnapshot, a: AgySession | undefined): S
   return {
     ...base,
     topic: availOf(a.title, a.summary ? 'pending' : 'no-request'),
-    prompt: a.summary ? have(cardText(a.summary)) : missing(none),
+    prompt: a.summary ? have(cardText(a.summary)) : missing(a.conversationRead ? 'no-request' : none),
     step: step ? have(step) : missing(a.stepsRead ? 'pending' : none),
     reply: a.reply ? have(replyText(a.reply)) : missing(a.stepsRead ? 'no-reply' : none),
     context: a.context
@@ -674,4 +686,18 @@ export function agySnapshot(base: SessionSnapshot, a: AgySession | undefined): S
     model: availOf(a.model, 'unreadable'),
     subagents: a.subagents && !a.gone ? 'some' : 0, // a process that is gone runs no subagents
   };
+}
+
+// After "Resume", a new agy process (a new pid) shows the conversation of a gone one: the gone one leaves the list.
+// `moved` gives [gone pid, live pid] for each, so the caller can move the Card's place.
+export function dropResumed(list: AgySession[]): { list: AgySession[]; moved: [number, number][] } {
+  const live = new Map(list.filter((a) => !a.gone && a.conversationId).map((a) => [a.conversationId, a.pid]));
+  const moved: [number, number][] = [];
+  const kept = list.filter((a) => {
+    const to = a.gone && a.conversationId ? live.get(a.conversationId) : undefined;
+    if (to === undefined) return true;
+    moved.push([a.pid, to]);
+    return false;
+  });
+  return { list: kept, moved };
 }
