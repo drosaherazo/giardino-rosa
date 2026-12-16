@@ -15,7 +15,7 @@ import * as os from 'os';
 import * as crypto from 'crypto';
 import { execFile } from 'child_process';
 import { compareCards, guessWindow, kindOf, projectSlug, stalledKind, waitsOf } from './format';
-import { AgySessions, agySnapshot, type AgySession } from './antigravity';
+import { AgySessions, agySnapshot, dropResumed, type AgySession } from './antigravity';
 import {
   availOf,
   buildCard,
@@ -587,7 +587,13 @@ class SessionsModel {
       if (!prev || (!isAlive(prev.pid) && isAlive(s.pid))) byId.set(s.sessionId, s);
     }
     await this.agy.refresh();
-    const sessions = [...byId.values(), ...this.agy.list().map(agySession)];
+    const agy = dropResumed(this.agy.list());
+    // The resumed Session takes the place of the gone one in the static card order.
+    for (const [from, to] of agy.moved) {
+      const place = this.firstSeen.get(`agy:${from}`);
+      if (place !== undefined && !this.firstSeen.has(`agy:${to}`)) this.firstSeen.set(`agy:${to}`, place);
+    }
+    const sessions = [...byId.values(), ...agy.list.map(agySession)];
 
     await this._mapTerminals(sessions.map((s) => s.pid));
 
