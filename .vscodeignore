@@ -7,3 +7,9 @@ out/test/**
 **/*.map
 tsconfig.json
 .vscode/**
+.vscode-test/**
+.vscode-test.mjs
+.github/**
+CLAUDE.md
+CONTEXT.md
+docs/**

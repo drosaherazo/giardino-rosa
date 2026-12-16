@@ -12,7 +12,17 @@ import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import { execFile } from 'child_process';
-import { compact } from './compact';
+import { RANK, formatAge, formatDuration, formatWindow, guessWindow, kindOf, modelName, projectSlug } from './format';
+import { findAncestor, parseProcessTable } from './processes';
+import {
+  HISTORY_PROMPT_MAX,
+  HISTORY_REPLY_MAX,
+  clip,
+  cut,
+  readHistory,
+  readTranscriptTail,
+  type TranscriptInfo,
+} from './transcript';
 import type { Activity, CardData, CardMenuContext, Kind, SessionsMessage, WebviewMessage } from './protocol';
 
 /** One record of ~/.claude/sessions/<pid>.json. Only the fields the view reads. */
@@ -26,25 +36,6 @@ interface RegistrySession {
   updatedAt?: number;
   startedAt?: number;
   version?: string;
-}
-
-/** Text for a Card: `text` is the Compact text, `full` the original for the tooltip. */
-interface CardText {
-  text: string;
-  full: string;
-}
-
-/** What the transcript tail says about a Session. A field is undefined when the tail does not have it. */
-interface TranscriptInfo {
-  branch?: string;
-  tokens?: number;
-  model?: string;
-  prompt?: CardText;
-  activity?: Activity;
-  reply?: CardText;
-  /** The Fresh Recap, or null when a request came after the last Recap. */
-  recap?: CardText | null;
-  topic?: string;
 }
 
 interface ContextUsage {
@@ -88,43 +79,6 @@ interface CustomAgentSetting {
   description?: string;
 }
 
-/** The content blocks of a transcript message that the view reads. */
-interface ContentBlock {
-  type: string;
-  text?: string;
-  name?: string;
-  input?: ToolInput;
-}
-
-type ToolInput = Partial<
-  Record<
-    | 'description'
-    | 'file_path'
-    | 'notebook_path'
-    | 'pattern'
-    | 'query'
-    | 'url'
-    | 'skill'
-    | 'subject'
-    | 'command'
-    | 'prompt',
-    string
-  >
->;
-
-/** One line of a transcript (.jsonl). Only the fields the view reads. */
-interface TranscriptLine {
-  type?: string;
-  isSidechain?: boolean;
-  isMeta?: boolean;
-  message?: {
-    id?: string;
-    model?: string;
-    content?: string | ContentBlock[];
-    usage?: { input_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number };
-  };
-}
-
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const SESSIONS_DIR = path.join(CLAUDE_DIR, 'sessions');
 const STATE_DIR = path.join(CLAUDE_DIR, 'state', 'giardino-rosa');
@@ -133,8 +87,6 @@ const PROJECTS_DIR = path.join(CLAUDE_DIR, 'projects');
 const TICK_MS = 1000; // redraw timers
 const PROC_TABLE_TTL_MS = 30000; // re-read the process tree at most this often unless pids change
 const AGENT_ACTIVE_MS = 30000; // a subagent transcript written this recently counts as active
-const TEXT_MAX = 280; // longest request or reply text sent to the card
-const FULL_MAX = 1000; // longest original text in a card tooltip
 
 // Agent CLIs the launcher knows. `bin` is looked up on PATH; only the ones found show.
 // More can be added with the giardinoRosa.agents setting.
@@ -152,9 +104,6 @@ const KNOWN_AGENTS: Agent[] = [
   { id: 'goose', label: 'Goose', vendor: 'Block', bin: 'goose', command: 'goose' },
 ];
 
-// Order in the list: what needs you first.
-const RANK: Record<Kind, number> = { permission: 0, waiting: 1, working: 2, dead: 3 };
-
 function readJson<T>(file: string): T | undefined {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -170,48 +119,6 @@ function isAlive(pid: number): boolean {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'EPERM';
   }
-}
-
-// Session status from the registry -> one of the four kinds above.
-function kindOf(status: string | undefined, alive: boolean): Kind {
-  if (!alive) return 'dead';
-  const s = String(status || '').toLowerCase();
-  if (s === 'busy' || s === 'running' || s === 'working') return 'working';
-  if (/perm|approv|confirm/.test(s)) return 'permission';
-  return 'waiting';
-}
-
-function formatDuration(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
-  if (m) return `${m}m`; // seconds only during the first minute
-  return `${s}s`;
-}
-
-// Minutes resolution, for the session age.
-function formatAge(ms: number): string {
-  const m = Math.max(0, Math.floor(ms / 60000));
-  if (m < 1) return '<1m';
-  if (m < 60) return `${m}m`;
-  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
-}
-
-function formatWindow(tokens: number | undefined): string {
-  if (!tokens) return '';
-  return tokens >= 1000000 ? `${+(tokens / 1000000).toFixed(1)}M` : `${Math.round(tokens / 1000)}k`;
-}
-
-// claude-opus-5-5 -> Opus 5.5; anything else unchanged.
-function modelName(model: string | undefined): string {
-  const m = /claude-([a-z]+)-(\d+)(?:-(\d+))?/i.exec(model || '');
-  if (!m) return model || '';
-  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? '.' + m[3] : ''}`;
-}
-
-function projectSlug(cwd: string): string {
-  return String(cwd).replace(/[^a-zA-Z0-9]/g, '-');
 }
 
 function transcriptPath(session: RegistrySession): string {
@@ -233,72 +140,6 @@ function stateLabelOf(kind: Kind): string {
   return labels[kind];
 }
 
-function clip(text: string): string {
-  const t = String(text).replace(/\s+/g, ' ').trim();
-  return t.length > TEXT_MAX ? t.slice(0, TEXT_MAX - 1) + '…' : t;
-}
-
-// Text for a card: `text` is the Compact text, `full` the original for the tooltip.
-function cardText(raw: string): CardText {
-  const full = cut(String(raw).replace(/\s+/g, ' '), FULL_MAX);
-  return { text: clip(compact(full)), full };
-}
-
-// The same text, whole.
-function promptRaw(content: string | ContentBlock[] | undefined): string {
-  let text = '';
-  if (typeof content === 'string') text = content;
-  else if (Array.isArray(content)) {
-    if (content.some((b) => b && b.type === 'tool_result')) return '';
-    text = content
-      .filter((b) => b && b.type === 'text')
-      .map((b) => b.text || '')
-      .join(' ');
-  }
-  text = text.trim();
-  if (!text || text.startsWith('<')) return '';
-  return text;
-}
-
-// Last paragraph of a reply, light markdown removed: usually the question for the person.
-// Single underscores stay: they are part of identifiers.
-function replyText(text: string): CardText {
-  const paras = String(text)
-    .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const last = paras[paras.length - 1] || '';
-  return cardText(
-    last
-      .replace(/\*\*|__|[*`]/g, '')
-      .replace(/^\s*(?:#+|>)\s*/gm, '')
-      .replace(/^\s*[-•]\s+/gm, '')
-  );
-}
-
-function toolLabel(name: string | undefined): string {
-  const parts = String(name).split('__'); // mcp__server__tool -> tool
-  return parts[parts.length - 1];
-}
-
-function toolDetail(input: ToolInput | undefined): string {
-  const i: ToolInput = input || {};
-  const d =
-    i.description ||
-    (i.file_path && path.basename(i.file_path)) ||
-    (i.notebook_path && path.basename(i.notebook_path)) ||
-    i.pattern ||
-    i.query ||
-    i.url ||
-    i.skill ||
-    i.subject ||
-    i.command ||
-    i.prompt ||
-    '';
-  const t = String(d).replace(/\s+/g, ' ').trim();
-  return t.length > 90 ? t.slice(0, 89) + '…' : t;
-}
-
 // What the transcript tail says about the session. Cached by file mtime.
 const transcriptCache = new Map<string, { mtime: number; value: TranscriptInfo }>();
 function transcriptInfo(file: string): TranscriptInfo | undefined {
@@ -315,131 +156,6 @@ function transcriptInfo(file: string): TranscriptInfo | undefined {
   if (value.topic === undefined && hit && hit.value.topic) value.topic = hit.value.topic;
   transcriptCache.set(file, { mtime, value });
   return value;
-}
-
-// Reads only the last 512 KB, newest line first, and stops when every field is found.
-// Only lines that can hold a missing field are parsed.
-// recap: the Fresh Recap, or null when a request came after the last Recap (it describes a past state).
-function readTranscriptTail(file: string): TranscriptInfo {
-  let fd: number | undefined;
-  const out: TranscriptInfo = {};
-  try {
-    fd = fs.openSync(file, 'r');
-    const size = fs.fstatSync(fd).size;
-    const len = Math.min(size, 512 * 1024);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    const lines = buf.toString('utf8').split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i];
-      if (out.branch === undefined) {
-        const m = /"gitBranch":"((?:[^"\\]|\\.)*)"/.exec(line);
-        if (m) {
-          try {
-            out.branch = JSON.parse(`"${m[1]}"`);
-          } catch {
-            out.branch = m[1];
-          }
-        }
-      }
-      // Claude Code repeats the last request in a short "last-prompt" record near the end of the file:
-      // it is still there when big tool results push the request itself out of the tail.
-      const wantLastPrompt = out.prompt === undefined && line.startsWith('{"type":"last-prompt"');
-      const wantUsage = out.tokens === undefined && line.includes('"usage"');
-      const wantUser =
-        (out.prompt === undefined || out.recap === undefined) &&
-        line.includes('"type":"user"') &&
-        !line.includes('"tool_result"');
-      if (wantLastPrompt) {
-        try {
-          const raw = promptRaw(JSON.parse(line).lastPrompt || '');
-          if (raw) out.prompt = cardText(raw);
-        } catch {
-          // partial line
-        }
-        continue;
-      }
-      if (out.topic === undefined && line.startsWith('{"type":"ai-title"')) {
-        try {
-          const t = String(JSON.parse(line).aiTitle || '').trim();
-          if (t) out.topic = t;
-        } catch {
-          // partial line
-        }
-        continue;
-      }
-      if (out.recap === undefined && line.includes('"subtype":"away_summary"')) {
-        try {
-          const j = JSON.parse(line);
-          const raw = String(j.content || '')
-            .replace(/\s*\((?:turn off|disable) recaps in \/config\)\s*$/i, '')
-            .trim();
-          if (raw && !j.isSidechain) out.recap = cardText(raw);
-        } catch {
-          // partial line
-        }
-        continue;
-      }
-      const wantAssistant =
-        (out.activity === undefined || out.reply === undefined) && line.includes('"type":"assistant"');
-      if (wantUsage || wantUser || wantAssistant) {
-        let j: TranscriptLine | undefined;
-        try {
-          j = JSON.parse(line);
-        } catch {
-          j = undefined;
-        }
-        if (j && !j.isSidechain && j.message) {
-          if (wantUsage && j.message.usage) {
-            const u = j.message.usage;
-            out.tokens =
-              (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
-            out.model = j.message.model || '';
-          }
-          if (wantUser && j.type === 'user' && !j.isMeta) {
-            const raw = promptRaw(j.message.content);
-            if (raw) {
-              if (out.prompt === undefined) out.prompt = cardText(raw);
-              if (out.recap === undefined) out.recap = null; // a request after the last Recap
-            }
-          }
-          if (wantAssistant && j.type === 'assistant' && Array.isArray(j.message.content)) {
-            if (!out.model && j.message.model) out.model = j.message.model;
-            for (let b = j.message.content.length - 1; b >= 0; b--) {
-              const block = j.message.content[b];
-              if (block.type === 'tool_use' && out.activity === undefined) {
-                out.activity = { type: 'tool', title: toolLabel(block.name), detail: toolDetail(block.input) };
-              } else if (block.type === 'text' && block.text && block.text.trim()) {
-                const reply = replyText(block.text);
-                if (out.activity === undefined) out.activity = { type: 'text', detail: reply.text, full: reply.full };
-                if (out.reply === undefined) out.reply = reply;
-              }
-            }
-          }
-        }
-      }
-      if (
-        out.branch !== undefined &&
-        out.tokens !== undefined &&
-        out.prompt !== undefined &&
-        out.activity !== undefined &&
-        out.reply !== undefined &&
-        out.recap !== undefined &&
-        out.topic !== undefined
-      )
-        break;
-    }
-  } catch {
-    // no transcript yet
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
-  return out;
-}
-
-// Rough window size for the fallback only; the status line copy carries the exact one.
-function guessWindow(model: string | undefined): number {
-  return /\[1m\]|opus-5|sonnet-5|fable/i.test(model || '') ? 1000000 : 200000;
 }
 
 function contextPercent(session: RegistrySession, info: TranscriptInfo | undefined): ContextUsage | undefined {
@@ -468,16 +184,7 @@ function activeAgents(session: RegistrySession): number {
 // pid -> parent pid for every process on the machine.
 function readProcessTable(): Promise<Map<number, number>> {
   return new Promise((resolve) => {
-    const done = (err: Error | null, out: string) => {
-      const table = new Map<number, number>();
-      if (!err) {
-        for (const line of String(out).split(/\r?\n/)) {
-          const m = line.trim().match(/^(\d+)\s+(\d+)$/);
-          if (m) table.set(Number(m[1]), Number(m[2]));
-        }
-      }
-      resolve(table);
-    };
+    const done = (err: Error | null, out: string) => resolve(err ? new Map() : parseProcessTable(out));
     if (process.platform === 'win32') {
       execFile(
         'powershell.exe',
@@ -627,67 +334,6 @@ function killTree(pid: number): Promise<void> {
       resolve();
     }
   });
-}
-
-// The last requests and the last reply, whole, for the compact context. Reads the last 2 MB.
-const HISTORY_PROMPTS = 3;
-const HISTORY_PROMPT_MAX = 1500;
-const HISTORY_REPLY_MAX = 4000;
-function readHistory(file: string): { prompts: string[]; reply: string } {
-  const out = { prompts: [] as string[], reply: '' };
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(file, 'r');
-    const size = fs.fstatSync(fd).size;
-    const len = Math.min(size, 2 * 1024 * 1024);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    const lines = buf.toString('utf8').split('\n');
-    let replyId: string | undefined; // message id of the last reply: one reply can span several lines
-    let replyDone = false;
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i];
-      const isUser = line.includes('"type":"user"') && !line.includes('"tool_result"');
-      const isAssistant = !replyDone && line.includes('"type":"assistant"');
-      if (!isUser && !isAssistant) continue;
-      let j: TranscriptLine | undefined;
-      try {
-        j = JSON.parse(line);
-      } catch {
-        continue; // partial first line
-      }
-      if (!j || j.isSidechain || !j.message) continue;
-      if (j.type === 'user' && !j.isMeta) {
-        const text = promptRaw(j.message.content);
-        if (text) out.prompts.unshift(text);
-        if (replyId) replyDone = true; // a request before the reply: the reply is complete
-      } else if (j.type === 'assistant' && !replyDone && Array.isArray(j.message.content)) {
-        const text = j.message.content
-          .filter((b) => b && b.type === 'text' && b.text && b.text.trim())
-          .map((b) => (b.text || '').trim())
-          .join('\n\n');
-        if (!text) {
-          if (replyId && j.message.id !== replyId) replyDone = true;
-          continue;
-        }
-        if (!replyId) replyId = j.message.id || '-';
-        if (j.message.id && j.message.id !== replyId) replyDone = true;
-        else out.reply = out.reply ? `${text}\n\n${out.reply}` : text;
-      }
-      if (out.prompts.length >= HISTORY_PROMPTS && replyDone) break;
-    }
-  } catch {
-    // no transcript
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
-  out.prompts = out.prompts.slice(-HISTORY_PROMPTS);
-  return out;
-}
-
-function cut(text: string, max: number): string {
-  const t = String(text).trim();
-  return t.length > max ? t.slice(0, max - 1) + '…' : t;
 }
 
 // Markdown summary of a session, to paste in another session, a chat or a ticket. Local data only.
@@ -944,15 +590,8 @@ class SessionsModel {
         this.pidToTerminal.set(pid, before);
         continue;
       }
-      let p: number | undefined = pid;
-      for (let depth = 0; p && depth < 16; depth++) {
-        const terminal = terminals.get(p);
-        if (terminal) {
-          this.pidToTerminal.set(pid, terminal);
-          break;
-        }
-        p = this.procTable.get(p);
-      }
+      const terminal = findAncestor(pid, this.procTable, terminals);
+      if (terminal) this.pidToTerminal.set(pid, terminal);
     }
   }
 
