@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - The `giardinoRosa.sessionLocation` setting selects where **New agent session** opens the terminal: `panel`, `split`, `editor` or `editorBeside`.
 - The `giardinoRosa.defaultAgent` setting selects the agent that **New agent session** starts without asking.
