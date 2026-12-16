@@ -1,3 +1,7 @@
+---
+status: accepted, partly superseded by ADR-0003 (what the Card shows of an Antigravity Session)
+---
+
 # Antigravity Sessions come from the daemon files, the CLI log and the local API, not from hooks
 
 A Card needs, for each `agy` process in a terminal, the conversation it shows and whether it works or waits. Each `agy` process writes `~/.gemini/antigravity-cli/daemon/cli_<port>.json` (pid, local port, CSRF token) while it runs, and serves `ConversationService` on that port: `GetConversation` gives the title, the summary and the run state. The conversation store is shared by every `agy` process, so the API cannot say which conversation runs in which terminal. The log of each process (`log/cli-<time>.log`) can: its first line names the pid, a "Streaming conversation <id>" line is written each time the screen shows a conversation, and a "Propagating selected model override" line names the model at start and at each change. We read the daemon files, the new lines of the log, and `GetConversation` once per tick for each process of the window.
