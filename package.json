@@ -1,0 +1,77 @@
+{
+  "name": "giardino-rosa",
+  "displayName": "Giardino Rosa",
+  "description": "%description%",
+  "version": "0.1.0",
+  "publisher": "giardino",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "claude",
+    "claude code",
+    "sessions",
+    "agents"
+  ],
+  "main": "./extension.js",
+  "l10n": "./l10n",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "giardinoRosa",
+          "title": "Giardino Rosa",
+          "icon": "media/rose.svg"
+        }
+      ]
+    },
+    "views": {
+      "giardinoRosa": [
+        {
+          "id": "giardinoRosa.sessions",
+          "name": "%view.sessions%",
+          "icon": "media/rose.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "giardinoRosa.sessions",
+        "contents": "%view.empty%"
+      }
+    ],
+    "commands": [
+      {
+        "command": "giardinoRosa.refresh",
+        "title": "%command.refresh%",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "giardinoRosa.focus",
+        "title": "%command.focus%"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "giardinoRosa.refresh",
+          "when": "view == giardinoRosa.sessions",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "giardinoRosa.focus",
+          "when": "false"
+        }
+      ]
+    }
+  }
+}

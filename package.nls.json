@@ -1,0 +1,7 @@
+{
+  "description": "One line per Claude Code session in this window: state, context used, waiting time and process health. Click to focus its terminal.",
+  "view.sessions": "Sessions",
+  "view.empty": "No Claude Code sessions are running in the terminals of this window.",
+  "command.refresh": "Refresh sessions",
+  "command.focus": "Focus session terminal"
+}

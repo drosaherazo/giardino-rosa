@@ -1,0 +1,17 @@
+{
+  "working {0}": "trabajando {0}",
+  "waiting for you {0}": "esperándote {0}",
+  "needs permission {0}": "pide permiso {0}",
+  "process down": "proceso caído",
+  "{0} agents": "{0} agentes",
+  "State": "Estado",
+  "Raw status": "Estado en bruto",
+  "Context used": "Contexto usado",
+  "estimate": "estimado",
+  "Running for": "En marcha desde hace",
+  "Folder": "Carpeta",
+  "alive": "vivo",
+  "not running": "no está en marcha",
+  "Focus session terminal": "Ir a la terminal de la sesión",
+  "{0} sessions waiting for you": "{0} sesiones te esperan"
+}
