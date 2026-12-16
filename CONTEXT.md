@@ -27,3 +27,7 @@ _Avoid_: Current recap, valid recap
 **Compact text**:
 Text shown on a Card with grammar given up for density: no articles, fillers or courtesy phrases; paths, identifiers and numbers kept as they are.
 _Avoid_: Summary, short text
+
+**Stalled**:
+A Session that has waited for the person, for a reply or for a permission, longer than a set time. The Session itself works; it is the person who has not come back.
+_Avoid_: Stuck, idle, forgotten

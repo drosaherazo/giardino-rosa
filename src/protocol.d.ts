@@ -2,7 +2,13 @@
 // and neither build emits code for them.
 
 /** State of a Session: what it needs from the person. */
-export type Kind = 'permission' | 'waiting' | 'working' | 'dead';
+export type Kind = 'stalled' | 'permission' | 'waiting' | 'working' | 'dead';
+
+/** What a waiting Session needs: a reply or a permission. A Stalled Session keeps it. */
+export type Waits = 'reply' | 'permission';
+
+/** Setting giardinoRosa.cardOrder. */
+export type CardOrder = 'static' | 'dynamic';
 
 /** What the Session does now, or the end of its last reply. */
 export interface Activity {
@@ -55,5 +61,7 @@ export interface CardMenuContext {
   webviewSection: 'card';
   sessionId: string;
   sessionKind: Kind;
+  /** Set only while the Session waits; "reply" lets the menu offer /compact. */
+  sessionWaits?: Waits;
   preventDefaultContextMenuItems: true;
 }

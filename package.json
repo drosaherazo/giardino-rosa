@@ -193,7 +193,7 @@
         },
         {
           "command": "giardinoRosa.card.compact",
-          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionKind == 'waiting'",
+          "when": "webviewId == 'giardinoRosa.sessions' && webviewSection == 'card' && sessionWaits == 'reply'",
           "group": "4_session@1"
         },
         {
@@ -339,6 +339,25 @@
             "%config.notifications.off%"
           ],
           "markdownDescription": "%config.notifications%"
+        },
+        "giardinoRosa.stalledAfterMinutes": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "markdownDescription": "%config.stalledAfterMinutes%"
+        },
+        "giardinoRosa.cardOrder": {
+          "type": "string",
+          "enum": [
+            "static",
+            "dynamic"
+          ],
+          "default": "static",
+          "enumDescriptions": [
+            "%config.cardOrder.static%",
+            "%config.cardOrder.dynamic%"
+          ],
+          "markdownDescription": "%config.cardOrder%"
         },
         "giardinoRosa.sessionLocation": {
           "type": "string",
