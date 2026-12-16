@@ -2,3 +2,4 @@
 .gitignore
 *.vsix
 scripts/**
+test/**

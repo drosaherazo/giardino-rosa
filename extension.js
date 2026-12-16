@@ -2,7 +2,8 @@
 // Data sources (all local, read-only except where noted):
 //   ~/.claude/sessions/<pid>.json             live session registry (status, name, times)
 //   ~/.claude/state/giardino-rosa/<id>.json   exact context % copied by the status line script
-//   ~/.claude/projects/<slug>/<id>.jsonl      transcript: model, branch, last request, last activity, context % fallback
+//   ~/.claude/projects/<slug>/<id>.jsonl      transcript: model, branch, last request, last activity, Topic, Recap,
+//                                             context % fallback
 //   ~/.claude/projects/<slug>/<id>/subagents  subagent transcripts, for the active agent count
 'use strict';
 
@@ -12,6 +13,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const { compact } = require('./compact');
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const SESSIONS_DIR = path.join(CLAUDE_DIR, 'sessions');
@@ -22,6 +24,7 @@ const TICK_MS = 1000; // redraw timers
 const PROC_TABLE_TTL_MS = 30000; // re-read the process tree at most this often unless pids change
 const AGENT_ACTIVE_MS = 30000; // a subagent transcript written this recently counts as active
 const TEXT_MAX = 280; // longest request or reply text sent to the card
+const FULL_MAX = 1000; // longest original text in a card tooltip
 
 // Agent CLIs the launcher knows. `bin` is looked up on PATH; only the ones found show.
 // More can be added with the giardinoRosa.agents setting.
@@ -105,9 +108,9 @@ function transcriptPath(session) {
   return path.join(PROJECTS_DIR, projectSlug(session.cwd), `${session.sessionId}.jsonl`);
 }
 
-// Name on the card: the session name, else the folder, else the start of the id.
-function sessionName(s) {
-  return s.name || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
+// Name on the card: the session name (/rename), else the Topic, else the folder, else the start of the id.
+function sessionName(s, info) {
+  return s.name || (info && info.topic) || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
 }
 
 function stateLabelOf(kind) {
@@ -124,10 +127,10 @@ function clip(text) {
   return t.length > TEXT_MAX ? t.slice(0, TEXT_MAX - 1) + '…' : t;
 }
 
-// Text the person typed, clipped for the card; '' for tool results, command output and injected context.
-function promptText(content) {
-  const text = promptRaw(content);
-  return text ? clip(text) : '';
+// Text for a card: `text` is the Compact text, `full` the original for the tooltip.
+function cardText(raw) {
+  const full = cut(String(raw).replace(/\s+/g, ' '), FULL_MAX);
+  return { text: clip(compact(full)), full };
 }
 
 // The same text, whole.
@@ -147,13 +150,19 @@ function promptRaw(content) {
 }
 
 // Last paragraph of a reply, light markdown removed: usually the question for the person.
+// Single underscores stay: they are part of identifiers.
 function replyText(text) {
   const paras = String(text)
     .split(/\n\s*\n/)
     .map((p) => p.trim())
     .filter(Boolean);
   const last = paras[paras.length - 1] || '';
-  return clip(last.replace(/[*_`#>]+/g, '').replace(/^\s*[-•]\s+/gm, ''));
+  return cardText(
+    last
+      .replace(/\*\*|__|[*`]/g, '')
+      .replace(/^\s*(?:#+|>)\s*/gm, '')
+      .replace(/^\s*[-•]\s+/gm, '')
+  );
 }
 
 function toolLabel(name) {
@@ -191,12 +200,15 @@ function transcriptInfo(file) {
   const hit = transcriptCache.get(file);
   if (hit && hit.mtime === mtime) return hit.value;
   const value = readTranscriptTail(file);
+  // The Topic repeats every few turns; keep the last one known when it is not in the tail now.
+  if (value.topic === undefined && hit && hit.value.topic) value.topic = hit.value.topic;
   transcriptCache.set(file, { mtime, value });
   return value;
 }
 
 // Reads only the last 512 KB, newest line first, and stops when every field is found.
 // Only lines that can hold a missing field are parsed.
+// recap: the Fresh Recap, or null when a request came after the last Recap (it describes a past state).
 function readTranscriptTail(file) {
   let fd;
   const out = {};
@@ -223,11 +235,35 @@ function readTranscriptTail(file) {
       // it is still there when big tool results push the request itself out of the tail.
       const wantLastPrompt = out.prompt === undefined && line.startsWith('{"type":"last-prompt"');
       const wantUsage = out.tokens === undefined && line.includes('"usage"');
-      const wantUser = out.prompt === undefined && line.includes('"type":"user"') && !line.includes('"tool_result"');
+      const wantUser =
+        (out.prompt === undefined || out.recap === undefined) &&
+        line.includes('"type":"user"') &&
+        !line.includes('"tool_result"');
       if (wantLastPrompt) {
         try {
-          const text = promptText(JSON.parse(line).lastPrompt || '');
-          if (text) out.prompt = text;
+          const raw = promptRaw(JSON.parse(line).lastPrompt || '');
+          if (raw) out.prompt = cardText(raw);
+        } catch {
+          // partial line
+        }
+        continue;
+      }
+      if (out.topic === undefined && line.startsWith('{"type":"ai-title"')) {
+        try {
+          const t = String(JSON.parse(line).aiTitle || '').trim();
+          if (t) out.topic = t;
+        } catch {
+          // partial line
+        }
+        continue;
+      }
+      if (out.recap === undefined && line.includes('"subtype":"away_summary"')) {
+        try {
+          const j = JSON.parse(line);
+          const raw = String(j.content || '')
+            .replace(/\s*\((?:turn off|disable) recaps in \/config\)\s*$/i, '')
+            .trim();
+          if (raw && !j.isSidechain) out.recap = cardText(raw);
         } catch {
           // partial line
         }
@@ -250,8 +286,11 @@ function readTranscriptTail(file) {
             out.model = j.message.model || '';
           }
           if (wantUser && j.type === 'user' && !j.isMeta) {
-            const text = promptText(j.message.content);
-            if (text) out.prompt = text;
+            const raw = promptRaw(j.message.content);
+            if (raw) {
+              if (out.prompt === undefined) out.prompt = cardText(raw);
+              if (out.recap === undefined) out.recap = null; // a request after the last Recap
+            }
           }
           if (wantAssistant && j.type === 'assistant' && Array.isArray(j.message.content)) {
             if (!out.model && j.message.model) out.model = j.message.model;
@@ -260,9 +299,9 @@ function readTranscriptTail(file) {
               if (block.type === 'tool_use' && out.activity === undefined) {
                 out.activity = { type: 'tool', title: toolLabel(block.name), detail: toolDetail(block.input) };
               } else if (block.type === 'text' && block.text && block.text.trim()) {
-                const text = replyText(block.text);
-                if (out.activity === undefined) out.activity = { type: 'text', detail: text };
-                if (out.reply === undefined) out.reply = text;
+                const reply = replyText(block.text);
+                if (out.activity === undefined) out.activity = { type: 'text', detail: reply.text, full: reply.full };
+                if (out.reply === undefined) out.reply = reply;
               }
             }
           }
@@ -273,7 +312,9 @@ function readTranscriptTail(file) {
         out.tokens !== undefined &&
         out.prompt !== undefined &&
         out.activity !== undefined &&
-        out.reply !== undefined
+        out.reply !== undefined &&
+        out.recap !== undefined &&
+        out.topic !== undefined
       )
         break;
     }
@@ -543,7 +584,10 @@ function compactContext(it) {
   const state = stateLabelOf(it.kind);
   const since =
     it.kind === 'dead' ? '' : ` (${formatDuration(Date.now() - (s.statusUpdatedAt || s.updatedAt || s.startedAt || Date.now()))})`;
-  const lines = [`## ${sessionName(s)}`, '', `- ${vscode.l10n.t('State')}: ${state}${since}`];
+  const name = sessionName(s, info);
+  const lines = [`## ${name}`, ''];
+  if (info.topic && info.topic !== name) lines.push(`- ${vscode.l10n.t('Topic')}: ${info.topic}`);
+  lines.push(`- ${vscode.l10n.t('State')}: ${state}${since}`);
   if (s.cwd) lines.push(`- ${vscode.l10n.t('Folder')}: \`${s.cwd}\``);
   if (info.branch) lines.push(`- ${vscode.l10n.t('Branch')}: \`${info.branch}\``);
   const model = modelName(info.model);
@@ -555,6 +599,7 @@ function compactContext(it) {
   if (tech.some(Boolean)) lines.push(`- ${tech.filter(Boolean).join(' · ')}`);
   lines.push(`- ${vscode.l10n.t('Resume')}: \`claude --resume ${s.sessionId}\``);
 
+  if (info.recap) lines.push('', `### ${vscode.l10n.t('Recap')}`, '', info.recap.full);
   if (history.prompts.length) {
     lines.push('', `### ${vscode.l10n.t('Last requests')}`, '');
     history.prompts.forEach((p, n) => {
@@ -635,7 +680,7 @@ function registerCardCommands(context, model) {
         // The menu can be open for a while: check the state again now.
         if (it.kind !== 'waiting' || !it.terminal) {
           vscode.window.showInformationMessage(
-            vscode.l10n.t('The session "{0}" is not waiting for you now. Try again when it is.', sessionName(it.session))
+            vscode.l10n.t('The session "{0}" is not waiting for you now. Try again when it is.', sessionName(it.session, it.info))
           );
           return;
         }
@@ -670,7 +715,7 @@ async function closeSession(model, id, withTerminal) {
   const it = model.find(id);
   if (!it) return;
   const s = it.session;
-  const name = sessionName(s);
+  const name = sessionName(s, it.info);
 
   if (!it.alive) {
     const closeTerminal = vscode.l10n.t('Close terminal');
@@ -832,14 +877,19 @@ function cardOf(it) {
   const s = it.session;
   const info = it.info || {};
   const now = Date.now();
-  const name = sessionName(s);
+  const name = sessionName(s, it.info);
   const stateLabel = stateLabelOf(it.kind);
 
-  // Working: the step in progress. Waiting: the end of the last reply. Permission: the tool that asks.
+  // Waiting with a Fresh Recap: only the Recap. Else the last request, and
+  // working: the step in progress; waiting: the end of the last reply; permission: the tool that asks.
+  // Texts are Compact text; the tooltips carry the original.
+  const recap = it.kind === 'waiting' && info.recap ? { text: info.recap.text, title: info.recap.full } : undefined;
   let activity;
-  if (it.kind === 'working') activity = info.activity;
-  else if (it.kind === 'waiting' && info.reply) activity = { type: 'text', detail: info.reply };
+  if (recap) activity = undefined;
+  else if (it.kind === 'working') activity = info.activity;
+  else if (it.kind === 'waiting' && info.reply) activity = { type: 'text', detail: info.reply.text, full: info.reply.full };
   else if (it.kind === 'permission' && info.activity && info.activity.type === 'tool') activity = info.activity;
+  const prompt = !recap && info.prompt ? info.prompt : undefined;
 
   let context;
   if (it.context) {
@@ -868,9 +918,10 @@ function cardOf(it) {
     title: tip.filter(Boolean).join('\n'),
     stateLabel,
     duration: it.kind === 'dead' ? '' : formatDuration(now - (s.statusUpdatedAt || s.updatedAt || s.startedAt || now)),
-    prompt: info.prompt || '',
-    promptTitle: vscode.l10n.t('Last request'),
-    activity,
+    prompt: prompt ? prompt.text : '',
+    promptTitle: prompt ? `${vscode.l10n.t('Last request')}:\n${prompt.full}` : '',
+    recap,
+    activity: activity && { ...activity, tip: activity.full || '' },
     context,
     agents: it.agents || 0,
     agentsTitle: vscode.l10n.t('{0} agents', it.agents || 0),
@@ -965,8 +1016,8 @@ function notifyChange({ item, from, to }) {
   // You already look at it: the window has focus and its terminal is the active one.
   if (vscode.window.state.focused && vscode.window.activeTerminal === item.terminal) return;
 
-  const name = sessionName(item.session);
   const info = item.info || {};
+  const name = sessionName(item.session, info);
   const go = vscode.l10n.t('Go to terminal');
   let message;
   if (to === 'permission') {
@@ -975,7 +1026,9 @@ function notifyChange({ item, from, to }) {
       ? vscode.l10n.t('{0} needs permission: {1}', name, [a.title, a.detail].filter(Boolean).join(' · '))
       : vscode.l10n.t('{0} needs permission.', name);
   } else {
-    message = info.reply ? vscode.l10n.t('{0} is waiting for you: {1}', name, info.reply) : vscode.l10n.t('{0} is waiting for you.', name);
+    // Notifications keep the original text, not the Compact text of the card.
+    const reply = info.reply ? clip(info.reply.full) : '';
+    message = reply ? vscode.l10n.t('{0} is waiting for you: {1}', name, reply) : vscode.l10n.t('{0} is waiting for you.', name);
   }
   const show = to === 'permission' ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
   show(message, go).then((pick) => {

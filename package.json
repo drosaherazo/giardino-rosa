@@ -21,6 +21,9 @@
     "launcher"
   ],
   "main": "./extension.js",
+  "scripts": {
+    "test": "node --test"
+  },
   "l10n": "./l10n",
   "activationEvents": [
     "onStartupFinished"

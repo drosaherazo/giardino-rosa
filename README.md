@@ -5,8 +5,13 @@ A VS Code sidebar view that shows one card for each Claude Code session that run
 Each card shows:
 
 - **State and time in that state** (seconds only during the first minute, then minutes): working, waiting for you, needs permission, or process down. A colored bar and dot mark the state.
-- **Last request**: the start of the last message you wrote to the session.
+- **Recap**: when the session waits for you and Claude Code wrote a recap after your last request, the card shows only that recap: the goal, the state and the next step. Claude Code writes a recap when you come back after some time away (turn recaps on or off in `/config`).
+- **Last request**: one line with the last message you wrote to the session.
 - **Current step**: when the session works, the tool it runs and its target. When it waits for you, the end of its last reply. When it needs permission, the tool that asks.
+
+The card shows the recap, the request and the reply as compact text: it removes articles, fillers and courtesy phrases, and writes ✓ for "done" and → for "next step", in Spanish and in English. Paths, identifiers, numbers and code stay as they are. Hover the text to see the original.
+
+The name of a card is the session name (`/rename`). If the session has no name, it is the topic that Claude Code gives the session. If there is no topic, it is the folder.
 - **Context used**: a bar with the percentage of the context window that the session uses. The bar turns yellow at 50% and red at 80%.
 - **Active subagents**: the number of subagents that wrote to their transcript in the last 30 seconds.
 - **Model, folder, git branch and session age.**
@@ -22,7 +27,7 @@ When a session finishes a turn and waits for you, or needs permission, VS Code s
 Right-click a card to open its menu. On a card that has the keyboard focus, press Shift+F10 or the menu key. The menu is the native VS Code menu: it follows the theme and works with the keyboard like the other menus of VS Code. It shows only the actions that apply to the state of the session.
 
 - **Go to terminal**: the same as a click on the card.
-- **Copy compact context**: copies a Markdown summary of the session: name, state, folder, branch, model, context used, the command to resume it, the last 3 requests and the last reply. Paste it in another session, a chat or a ticket. The summary comes from the local transcript only.
+- **Copy compact context**: copies a Markdown summary of the session: name, topic, state, folder, branch, model, context used, the command to resume it, the recap, the last 3 requests and the last reply. The recap and the requests are the original text, not compact text. Paste it in another session, a chat or a ticket. The summary comes from the local transcript only.
 - **Copy session ID** and **Copy resume command** (`claude --resume <id>`).
 - **Open transcript**: opens the session's `.jsonl` file in the editor.
 - **Reveal folder in file manager**: shows the session folder in the file manager of the operating system.
@@ -76,7 +81,7 @@ The cards have a glass look: a translucent gradient with a light rim on the top 
 
 - `~/.claude/sessions/<pid>.json`: the live sessions, their state and their names.
 - `~/.claude/state/giardino-rosa/<session_id>.json`: the exact context percentage.
-- `~/.claude/projects/<project>/<session_id>.jsonl`: the transcript, for the last request, the current step, the model, the branch and the context estimate.
+- `~/.claude/projects/<project>/<session_id>.jsonl`: the transcript, for the last request, the current step, the topic, the recap, the model, the branch and the context estimate. The topic and the recap are written by Claude Code: the extension does not call a model.
 - The process tree, to find the terminal of each session.
 
 The extension does not send data to any network service.

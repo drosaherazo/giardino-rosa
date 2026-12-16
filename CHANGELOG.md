@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The cards show compact text: articles, fillers and courtesy phrases are removed, and "done" and "next step" become ✓ and →, in Spanish and in English. Paths, identifiers, numbers and code stay as they are. The tooltip shows the original text.
+- When a session waits for you and Claude Code wrote a recap after your last request, the card shows that recap (goal, state, next step) instead of the last request and reply.
+- If the session has no name, the card shows the topic that Claude Code gives it, not the folder.
+- **Copy compact context** adds the topic and the recap.
+- The last request uses one line; the end of the reply uses two.
+
 ## 0.6.0
 
 - The `giardinoRosa.sessionLocation` setting selects where **New agent session** opens the terminal: `panel`, `split`, `editor` or `editorBeside`.
