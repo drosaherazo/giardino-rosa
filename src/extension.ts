@@ -12,7 +12,18 @@ import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import { execFile } from 'child_process';
-import { RANK, formatAge, formatDuration, formatWindow, guessWindow, kindOf, modelName, projectSlug } from './format';
+import {
+  compareCards,
+  formatAge,
+  formatDuration,
+  formatWindow,
+  guessWindow,
+  kindOf,
+  modelName,
+  projectSlug,
+  stalledKind,
+  waitsOf,
+} from './format';
 import { findAncestor, parseProcessTable } from './processes';
 import {
   HISTORY_PROMPT_MAX,
@@ -23,7 +34,7 @@ import {
   readTranscriptTail,
   type TranscriptInfo,
 } from './transcript';
-import type { Activity, CardData, CardMenuContext, Kind, SessionsMessage, WebviewMessage } from './protocol';
+import type { Activity, CardData, CardMenuContext, CardOrder, Kind, SessionsMessage, Waits, WebviewMessage } from './protocol';
 
 /** One record of ~/.claude/sessions/<pid>.json. Only the fields the view reads. */
 interface RegistrySession {
@@ -50,6 +61,8 @@ interface SessionItem {
   terminal: vscode.Terminal | undefined;
   alive: boolean;
   kind: Kind;
+  /** What the Session waits from the person, also when it is Stalled. */
+  waits: Waits | undefined;
   info: TranscriptInfo | undefined;
   context: ContextUsage | undefined;
   agents: number;
@@ -130,8 +143,14 @@ function sessionName(s: RegistrySession, info: TranscriptInfo | undefined): stri
   return s.name || (info && info.topic) || path.basename(s.cwd || '') || s.sessionId.slice(0, 8);
 }
 
-function stateLabelOf(kind: Kind): string {
+// When the Session entered its current state: the start of the time on the card.
+function stateSince(s: RegistrySession, now = Date.now()): number {
+  return s.statusUpdatedAt || s.updatedAt || s.startedAt || now;
+}
+
+function stateLabelOf(kind: Kind, waits: Waits | undefined): string {
   const labels: Record<Kind, string> = {
+    stalled: waits === 'permission' ? vscode.l10n.t('Stalled · needs permission') : vscode.l10n.t('Stalled'),
     working: vscode.l10n.t('Working'),
     waiting: vscode.l10n.t('Waiting for you'),
     permission: vscode.l10n.t('Needs permission'),
@@ -341,9 +360,8 @@ function compactContext(it: SessionItem): string {
   const s = it.session;
   const info: TranscriptInfo = it.info || {};
   const history = readHistory(transcriptPath(s));
-  const state = stateLabelOf(it.kind);
-  const since =
-    it.kind === 'dead' ? '' : ` (${formatDuration(Date.now() - (s.statusUpdatedAt || s.updatedAt || s.startedAt || Date.now()))})`;
+  const state = stateLabelOf(it.kind, it.waits);
+  const since = it.kind === 'dead' ? '' : ` (${formatDuration(Date.now() - stateSince(s))})`;
   const name = sessionName(s, info);
   const lines = [`## ${name}`, ''];
   if (info.topic && info.topic !== name) lines.push(`- ${vscode.l10n.t('Topic')}: ${info.topic}`);
@@ -437,8 +455,9 @@ function registerCardCommands(context: vscode.ExtensionContext, model: SessionsM
     vscode.commands.registerCommand(
       'giardinoRosa.card.compact',
       card((it) => {
-        // The menu can be open for a while: check the state again now.
-        if (it.kind !== 'waiting' || !it.terminal) {
+        // The menu can be open for a while: check the state again now. Only a wait for a reply (Stalled or not):
+        // in a permission prompt the text would go into the answer.
+        if (it.waits !== 'reply' || !it.terminal) {
           vscode.window.showInformationMessage(
             vscode.l10n.t('The session "{0}" is not waiting for you now. Try again when it is.', sessionName(it.session, it.info))
           );
@@ -518,6 +537,7 @@ class SessionsModel {
   private readonly pidToTerminal = new Map<number, vscode.Terminal>(); // claude pid -> terminal
   private loading: Promise<void> | undefined;
   private readonly lastKinds = new Map<string, Kind>(); // session id -> kind at the previous update, to detect changes
+  private readonly firstSeen = new Map<string, number>(); // session id -> place in the static card order
 
   // Re-read everything and rebuild the list.
   async reload(): Promise<void> {
@@ -555,6 +575,7 @@ class SessionsModel {
           terminal: this.pidToTerminal.get(s.pid),
           alive: true,
           kind: 'waiting',
+          waits: undefined,
           info: undefined,
           context: undefined,
           agents: 0,
@@ -597,36 +618,48 @@ class SessionsModel {
 
   // Cheap per-tick update: liveness, transcript, %, agents. No process tree walk.
   refreshDerived(): void {
+    const config = vscode.workspace.getConfiguration('giardinoRosa');
+    const stalledAfter = config.get<number>('stalledAfterMinutes', 10);
+    const order = config.get<CardOrder>('cardOrder', 'static');
+    const now = Date.now();
     for (const it of this.items) {
       const fresh = readJson<RegistrySession>(path.join(SESSIONS_DIR, `${it.session.pid}.json`));
       if (fresh) it.session = fresh;
       it.alive = isAlive(it.session.pid);
-      it.kind = kindOf(it.session.status, it.alive);
+      const kind = kindOf(it.session.status, it.alive);
+      it.waits = waitsOf(kind);
+      it.kind = stalledKind(kind, now - stateSince(it.session, now), stalledAfter);
       it.info = transcriptInfo(transcriptPath(it.session));
       it.context = contextPercent(it.session, it.info);
       it.agents = activeAgents(it.session);
     }
     // A session seen for the first time only records its kind: no event for sessions already open.
+    // Its first sight fixes its place in the static order: the start time of the process, so that the sessions
+    // already open when the window loads keep the order in which they started. A Resume keeps the session id,
+    // so the card keeps its place.
     const changes: KindChange[] = [];
     for (const it of this.items) {
       const id = it.session.sessionId;
       const from = this.lastKinds.get(id);
       if (from && from !== it.kind) changes.push({ item: it, from, to: it.kind });
       this.lastKinds.set(id, it.kind);
+      if (!this.firstSeen.has(id)) this.firstSeen.set(id, it.session.startedAt || now);
     }
     const ids = new Set(this.items.map((i) => i.session.sessionId));
     for (const id of this.lastKinds.keys()) if (!ids.has(id)) this.lastKinds.delete(id);
-    this.items.sort((a, b) => {
-      const r = RANK[a.kind] - RANK[b.kind];
-      if (r) return r;
-      return (a.session.statusUpdatedAt || 0) - (b.session.statusUpdatedAt || 0); // longest first
+    for (const id of this.firstSeen.keys()) if (!ids.has(id)) this.firstSeen.delete(id);
+    const key = (it: SessionItem) => ({
+      kind: it.kind,
+      since: stateSince(it.session, now),
+      seen: this.firstSeen.get(it.session.sessionId) || now,
     });
+    this.items.sort((a, b) => compareCards(order, key(a), key(b)));
     this._onDidChange.fire();
     for (const c of changes) this._onDidChangeKind.fire(c);
   }
 
   waitingCount(): number {
-    return this.items.filter((i) => i.kind === 'waiting' || i.kind === 'permission').length;
+    return this.items.filter((i) => !!i.waits).length; // Stalled included: it still waits for you
   }
 
   find(id: string): SessionItem | undefined {
@@ -640,17 +673,18 @@ function cardOf(it: SessionItem): CardData {
   const info: TranscriptInfo = it.info || {};
   const now = Date.now();
   const name = sessionName(s, it.info);
-  const stateLabel = stateLabelOf(it.kind);
+  const stateLabel = stateLabelOf(it.kind, it.waits);
 
   // Waiting with a Fresh Recap: only the Recap. Else the last request, and
   // working: the step in progress; waiting: the end of the last reply; permission: the tool that asks.
+  // A Stalled card shows what it would show if it were not Stalled.
   // Texts are Compact text; the tooltips carry the original.
-  const recap = it.kind === 'waiting' && info.recap ? { text: info.recap.text, title: info.recap.full } : undefined;
+  const recap = it.waits === 'reply' && info.recap ? { text: info.recap.text, title: info.recap.full } : undefined;
   let activity: Activity | undefined;
   if (recap) activity = undefined;
   else if (it.kind === 'working') activity = info.activity;
-  else if (it.kind === 'waiting' && info.reply) activity = { type: 'text', detail: info.reply.text, full: info.reply.full };
-  else if (it.kind === 'permission' && info.activity && info.activity.type === 'tool') activity = info.activity;
+  else if (it.waits === 'reply' && info.reply) activity = { type: 'text', detail: info.reply.text, full: info.reply.full };
+  else if (it.waits === 'permission' && info.activity && info.activity.type === 'tool') activity = info.activity;
   const prompt = !recap && info.prompt ? info.prompt : undefined;
 
   let context: CardData['context'];
@@ -679,7 +713,7 @@ function cardOf(it: SessionItem): CardData {
     name,
     title: tip.filter(Boolean).join('\n'),
     stateLabel,
-    duration: it.kind === 'dead' ? '' : formatDuration(now - (s.statusUpdatedAt || s.updatedAt || s.startedAt || now)),
+    duration: it.kind === 'dead' ? '' : formatDuration(now - stateSince(s, now)),
     prompt: prompt ? prompt.text : '',
     promptTitle: prompt ? `${vscode.l10n.t('Last request')}:\n${prompt.full}` : '',
     recap,
@@ -700,6 +734,7 @@ function cardOf(it: SessionItem): CardData {
       webviewSection: 'card',
       sessionId: s.sessionId,
       sessionKind: it.kind,
+      sessionWaits: it.waits,
       preventDefaultContextMenuItems: true,
     } satisfies CardMenuContext),
   };
@@ -829,7 +864,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('giardinoRosa.newSessionAsk', () => newSession({ ask: true })),
     vscode.window.onDidOpenTerminal(scheduleReload),
     vscode.window.onDidCloseTerminal(scheduleReload),
-    vscode.window.onDidChangeActiveTerminal(() => view.post())
+    vscode.window.onDidChangeActiveTerminal(() => view.post()),
+    // The Stalled time and the card order apply at once, without a reload.
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('giardinoRosa.stalledAfterMinutes') || e.affectsConfiguration('giardinoRosa.cardOrder')) {
+        model.refreshDerived();
+      }
+    })
   );
 
   for (const dir of [SESSIONS_DIR, STATE_DIR]) {

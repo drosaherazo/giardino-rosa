@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RANK, formatAge, formatDuration, formatWindow, guessWindow, kindOf, modelName, projectSlug } from '../../format';
+import {
+  RANK,
+  compareCards,
+  formatAge,
+  formatDuration,
+  formatWindow,
+  guessWindow,
+  kindOf,
+  modelName,
+  projectSlug,
+  stalledKind,
+  waitsOf,
+  type OrderKey,
+} from '../../format';
 
 test('kindOf: a dead process wins over any status', () => {
   assert.equal(kindOf('busy', false), 'dead');
@@ -13,9 +26,55 @@ test('kindOf: registry status -> kind', () => {
   for (const s of ['idle', 'waiting', '', undefined]) assert.equal(kindOf(s, true), 'waiting', String(s));
 });
 
-test('RANK puts what needs the person first', () => {
-  const order = (['dead', 'working', 'waiting', 'permission'] as const).slice().sort((a, b) => RANK[a] - RANK[b]);
-  assert.deepEqual(order, ['permission', 'waiting', 'working', 'dead']);
+test('RANK puts what needs the person first, Stalled before all', () => {
+  const order = (['dead', 'working', 'waiting', 'permission', 'stalled'] as const).slice().sort((a, b) => RANK[a] - RANK[b]);
+  assert.deepEqual(order, ['stalled', 'permission', 'waiting', 'working', 'dead']);
+});
+
+test('waitsOf: only waiting and permission wait for the person', () => {
+  assert.equal(waitsOf('waiting'), 'reply');
+  assert.equal(waitsOf('permission'), 'permission');
+  assert.equal(waitsOf('working'), undefined);
+  assert.equal(waitsOf('dead'), undefined);
+});
+
+test('stalledKind: a wait becomes Stalled at the set minutes, not before', () => {
+  const min = 60_000;
+  assert.equal(stalledKind('waiting', 10 * min - 1, 10), 'waiting');
+  assert.equal(stalledKind('waiting', 10 * min, 10), 'stalled');
+  assert.equal(stalledKind('permission', 11 * min, 10), 'stalled');
+});
+
+test('stalledKind: working and dead never become Stalled', () => {
+  assert.equal(stalledKind('working', 99 * 60_000, 10), 'working');
+  assert.equal(stalledKind('dead', 99 * 60_000, 10), 'dead');
+});
+
+test('stalledKind: 0 or a bad setting turns Stalled off', () => {
+  for (const after of [0, -5, NaN]) assert.equal(stalledKind('waiting', 99 * 60_000, after), 'waiting', String(after));
+});
+
+test('compareCards: static keeps the order of first sight, whatever the state', () => {
+  const cards: (OrderKey & { id: string })[] = [
+    { id: 'c', kind: 'stalled', since: 1, seen: 300 },
+    { id: 'a', kind: 'working', since: 9, seen: 100 },
+    { id: 'b', kind: 'dead', since: 5, seen: 200 },
+  ];
+  assert.deepEqual(cards.sort((x, y) => compareCards('static', x, y)).map((c) => c.id), ['a', 'b', 'c']);
+});
+
+test('compareCards: dynamic sorts by state, then the longest in that state first', () => {
+  const cards: (OrderKey & { id: string })[] = [
+    { id: 'work', kind: 'working', since: 1, seen: 1 },
+    { id: 'wait-new', kind: 'waiting', since: 50, seen: 2 },
+    { id: 'stalled', kind: 'stalled', since: 10, seen: 3 },
+    { id: 'wait-old', kind: 'waiting', since: 20, seen: 4 },
+    { id: 'perm', kind: 'permission', since: 60, seen: 5 },
+  ];
+  assert.deepEqual(
+    cards.sort((x, y) => compareCards('dynamic', x, y)).map((c) => c.id),
+    ['stalled', 'perm', 'wait-old', 'wait-new', 'work']
+  );
 });
 
 test('formatDuration: seconds only in the first minute, then minutes, then hours', () => {

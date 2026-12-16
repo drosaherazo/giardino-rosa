@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New state **Stalled**: a session that waits for your reply or for a permission for 10 minutes or more. Its card gets its own color and dims; the label tells if it waits for a permission. The `giardinoRosa.stalledAfterMinutes` setting changes the minutes; `0` turns it off. There is no notification when a session becomes stalled.
+- **Changed default**: the cards now stay in the order in which the sessions started, and a resumed session keeps its place. To get the old order by state back, set `giardinoRosa.cardOrder` to `dynamic`; stalled sessions then show first.
 - The cards show compact text: articles, fillers and courtesy phrases are removed, and "done" and "next step" become ✓ and →, in Spanish and in English. Paths, identifiers, numbers and code stay as they are. The tooltip shows the original text.
 - When a session waits for you and Claude Code wrote a recap after your last request, the card shows that recap (goal, state, next step) instead of the last request and reply.
 - If the session has no name, the card shows the topic that Claude Code gives it, not the folder.

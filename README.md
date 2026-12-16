@@ -4,7 +4,7 @@ A VS Code sidebar view that shows one card for each Claude Code session that run
 
 Each card shows:
 
-- **State and time in that state** (seconds only during the first minute, then minutes): working, waiting for you, needs permission, or process down. A colored bar and dot mark the state.
+- **State and time in that state** (seconds only during the first minute, then minutes): working, waiting for you, needs permission, stalled, or process down. A colored bar and dot mark the state. A session that waits for your reply or for a permission for 10 minutes or more is **stalled**: its card gets its own color and dims, so you see that it has waited there for a while. The `giardinoRosa.stalledAfterMinutes` setting changes the minutes; `0` turns it off.
 - **Recap**: when the session waits for you and Claude Code wrote a recap after your last request, the card shows only that recap: the goal, the state and the next step. Claude Code writes a recap when you come back after some time away (turn recaps on or off in `/config`).
 - **Last request**: one line with the last message you wrote to the session.
 - **Current step**: when the session works, the tool it runs and its target. When it waits for you, the end of its last reply. When it needs permission, the tool that asks.
@@ -16,7 +16,7 @@ The name of a card is the session name (`/rename`). If the session has no name, 
 - **Active subagents**: the number of subagents that wrote to their transcript in the last 30 seconds.
 - **Model, folder, git branch and session age.**
 
-Sessions that need you show first. Click a card, or press Enter on it, to focus the terminal of that session. Right-click it for more actions (see [Card menu](#card-menu)). The card of the active terminal has a stronger border. The rose icon in the activity bar shows how many sessions wait for you. Colors come from the active theme.
+The cards stay in the order in which the sessions started, and a resumed session keeps its place. With the `giardinoRosa.cardOrder` setting at `dynamic`, the cards move by state: stalled sessions first, then the ones that need permission, wait for you, work, and have the process down. Click a card, or press Enter on it, to focus the terminal of that session. Right-click it for more actions (see [Card menu](#card-menu)). The card of the active terminal has a stronger border. The rose icon in the activity bar shows how many sessions wait for you. Colors come from the active theme.
 
 ## Notifications
 

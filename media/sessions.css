@@ -199,7 +199,10 @@ body {
 .card.waiting { --accent: var(--vscode-charts-yellow); }
 .card.permission { --accent: var(--vscode-charts-orange); }
 .card.dead { --accent: var(--vscode-errorForeground); }
-.card.dead > :not(.head):not(.state) { opacity: 0.6; }
+/* Stalled: its own color, and the body goes cold like a dead card. Name and state stay bright, no pulse. */
+.card.stalled { --accent: var(--vscode-charts-purple); }
+.card.dead > :not(.head):not(.state),
+.card.stalled > :not(.head):not(.state) { opacity: 0.6; }
 
 /* Head: dot, name, subagents */
 
