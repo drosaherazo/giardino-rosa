@@ -1,7 +1,7 @@
 // Webview side of the sessions view: one card per session, updated in place every second.
 // The extension sends every text already localized; this file only draws.
 // Loaded as an ES module: module code is strict and has its own scope.
-import type { CardData, Kind, SessionsMessage, WebviewMessage } from '../protocol';
+import type { CardData, CardField, Kind, SessionsMessage, WebviewMessage } from '../protocol';
 
 declare function acquireVsCodeApi(): { postMessage(msg: WebviewMessage): void };
 
@@ -51,21 +51,21 @@ const TEMPLATE = `
   </div>
   <div class="state"><span class="state-label"></span><span class="duration"></span></div>
   <p class="recap" hidden></p>
-  <p class="prompt" hidden></p>
+  <p class="prompt" hidden><span class="v"></span></p>
   <div class="activity" hidden>
     <span class="act-ico act-tool">${svg('tool')}</span>
     <span class="act-ico act-text">${svg('text')}</span>
     <span class="act-body"><span class="act-title"></span><span class="act-detail"></span></span>
   </div>
-  <div class="ctx" hidden>
+  <div class="ctx" role="img">
     <div class="bar"><div class="fill"></div></div>
-    <span class="ctx-label"></span>
+    <span class="ctx-label" aria-hidden="true"></span>
   </div>
   <div class="meta">
-    <span class="chip model" hidden>${svg('model')}<span class="v"></span></span>
-    <span class="chip folder" hidden>${svg('folder')}<span class="v"></span></span>
-    <span class="chip branch" hidden>${svg('branch')}<span class="v"></span></span>
-    <span class="chip age" hidden>${svg('clock')}<span class="v"></span></span>
+    <span class="chip model">${svg('model')}<span class="v"></span></span>
+    <span class="chip folder">${svg('folder')}<span class="v"></span></span>
+    <span class="chip branch">${svg('branch')}<span class="v"></span></span>
+    <span class="chip age">${svg('clock')}<span class="v"></span></span>
   </div>`;
 
 // Every selector here matches an element of TEMPLATE or of the empty state.
@@ -85,11 +85,13 @@ function show(el: HTMLElement, on: boolean): void {
   if (el.hidden === on) el.hidden = !on;
 }
 
-function chip(card: HTMLElement, sel: string, value: string, title?: string): void {
-  const el = q(card, sel);
-  show(el, !!value);
-  setText(q(el, '.v'), value || '');
-  setAttr(el, 'title', title || '');
+// A Required component: always shown. An Unavailable one is dimmed, with "—" and the reason in its tooltip;
+// screen readers read its aria text ("not available" and the reason), not the "—".
+function component(el: HTMLElement, f: CardField): void {
+  el.classList.toggle('na', f.unavailable);
+  setText(q(el, '.v'), f.text);
+  setAttr(el, 'title', f.title);
+  setAttr(el, 'aria-label', f.aria);
 }
 
 function build(id: string): HTMLElement {
@@ -160,6 +162,7 @@ function update(el: HTMLElement, it: CardData, active: boolean): void {
   for (const k of KINDS) el.classList.toggle(k, k === it.kind);
   el.classList.toggle('active', active);
   setAttr(el, 'title', it.title);
+  setAttr(q(el, '.state'), 'title', it.stateTitle);
   setAttr(el, 'aria-label', `${it.name}. ${it.serviceLabel}. ${it.stateLabel} ${it.duration}`);
   setAttr(el, 'data-vscode-context', it.menu);
 
@@ -171,18 +174,20 @@ function update(el: HTMLElement, it: CardData, active: boolean): void {
   setAttr(service, 'title', it.serviceLabel);
 
   setText(q(el, '.name'), it.name);
+  setAttr(q(el, '.name'), 'title', it.topic.title);
   setText(q(el, '.state-label'), it.stateLabel);
   setText(q(el, '.duration'), it.duration);
 
+  // Conditional component: no number when the Service says only that subagents run.
   const agents = q(el, '.agents');
-  show(agents, it.agents > 0);
-  setText(q(el, '.agents-n'), String(it.agents));
-  setAttr(agents, 'title', it.agentsTitle);
+  show(agents, !!it.agents);
+  setText(q(el, '.agents-n'), it.agents ? it.agents.count : '');
+  setAttr(agents, 'title', it.agents ? it.agents.title : '');
 
+  // The last request and the Activity are absent only when a Fresh Recap takes their place.
   const prompt = q(el, '.prompt');
   show(prompt, !!it.prompt);
-  setText(prompt, it.prompt);
-  setAttr(prompt, 'title', it.promptTitle);
+  if (it.prompt) component(prompt, it.prompt);
 
   const recap = q(el, '.recap');
   show(recap, !!it.recap);
@@ -191,28 +196,28 @@ function update(el: HTMLElement, it: CardData, active: boolean): void {
 
   const act = q(el, '.activity');
   const a = it.activity;
-  show(act, !!(a && (a.title || a.detail)));
+  show(act, !!a);
   if (a) {
-    setAttr(act, 'class', `activity ${a.type}`);
-    setAttr(act, 'title', a.tip || '');
-    setText(q(act, '.act-title'), a.title || '');
-    setText(q(act, '.act-detail'), a.detail || '');
+    setAttr(act, 'class', `activity ${a.type}${a.unavailable ? ' na' : ''}`);
+    setAttr(act, 'title', a.title);
+    setAttr(act, 'aria-label', a.aria);
+    setText(q(act, '.act-title'), a.head);
+    setText(q(act, '.act-detail'), a.text);
   }
 
+  // Unavailable context use: an empty, dimmed bar with "—".
   const ctx = q(el, '.ctx');
   const c = it.context;
-  show(ctx, !!c);
-  if (c) {
-    setAttr(ctx, 'class', `ctx ${c.level}`);
-    setAttr(ctx, 'title', c.title);
-    q(ctx, '.fill').style.setProperty('width', `${Math.max(c.pct, 1.5)}%`);
-    setText(q(ctx, '.ctx-label'), c.label);
-  }
+  setAttr(ctx, 'class', `ctx ${c.level}${c.unavailable ? ' na' : ''}`);
+  setAttr(ctx, 'title', c.title);
+  setAttr(ctx, 'aria-label', c.aria);
+  q(ctx, '.fill').style.setProperty('width', c.unavailable ? '0%' : `${Math.max(c.pct, 1.5)}%`);
+  setText(q(ctx, '.ctx-label'), c.text);
 
-  chip(el, '.model', it.model);
-  chip(el, '.folder', it.folder, it.folderTitle);
-  chip(el, '.branch', it.branch);
-  chip(el, '.age', it.age, it.ageTitle);
+  component(q(el, '.model'), it.model);
+  component(q(el, '.folder'), it.folder);
+  component(q(el, '.branch'), it.branch);
+  component(q(el, '.age'), it.age);
 }
 
 function render(msg: SessionsMessage): void {

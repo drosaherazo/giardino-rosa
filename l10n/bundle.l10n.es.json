@@ -49,5 +49,16 @@
   "Session ID copied": "ID de sesión copiado",
   "Resume command copied": "Comando para reanudar copiado",
   "The session has no transcript yet.": "La sesión todavía no tiene transcript.",
-  "The session \"{0}\" is not waiting for you now. Try again when it is.": "La sesión «{0}» no te está esperando ahora. Inténtalo cuando te espere."
+  "The session \"{0}\" is not waiting for you now. Try again when it is.": "La sesión «{0}» no te está esperando ahora. Inténtalo cuando te espere.",
+  "{0} does not give this": "{0} no lo da",
+  "No request yet": "Todavía no hay ninguna petición",
+  "No reply yet": "Todavía no hay ninguna respuesta",
+  "Not given yet": "Todavía no está",
+  "Not a git repository": "No es un repositorio git",
+  "Could not be read": "No se pudo leer",
+  "not available": "no disponible",
+  "Activity": "Actividad",
+  "Subagents": "Subagentes",
+  "Subagents are running; {0} does not give how many": "Hay subagentes en marcha; {0} no dice cuántos",
+  "{0} does not tell a permission request from a wait for a reply.": "{0} no distingue una petición de permiso de una espera de respuesta."
 }

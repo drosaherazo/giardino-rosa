@@ -14,7 +14,6 @@ export interface CardText {
 
 /** What the transcript tail says about a Session. A field is undefined when the tail does not have it. */
 export interface TranscriptInfo {
-  branch?: string;
   tokens?: number;
   model?: string;
   prompt?: CardText;
@@ -146,16 +145,6 @@ export function readTranscriptTail(file: string): TranscriptInfo {
     const lines = buf.toString('utf8').split('\n');
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i];
-      if (out.branch === undefined) {
-        const m = /"gitBranch":"((?:[^"\\]|\\.)*)"/.exec(line);
-        if (m) {
-          try {
-            out.branch = JSON.parse(`"${m[1]}"`);
-          } catch {
-            out.branch = m[1];
-          }
-        }
-      }
       // Claude Code repeats the last request in a short "last-prompt" record near the end of the file:
       // it is still there when big tool results push the request itself out of the tail.
       const wantLastPrompt = out.prompt === undefined && line.startsWith('{"type":"last-prompt"');
@@ -233,7 +222,6 @@ export function readTranscriptTail(file: string): TranscriptInfo {
         }
       }
       if (
-        out.branch !== undefined &&
         out.tokens !== undefined &&
         out.prompt !== undefined &&
         out.activity !== undefined &&

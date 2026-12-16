@@ -22,14 +22,15 @@ const nls = json('package.nls.json');
 const nlsEs = json('package.nls.es.json');
 const bundleEs = json('l10n/bundle.l10n.es.json');
 
-// Every string passed to vscode.l10n.t in the extension sources.
+// Every string passed to vscode.l10n.t in the extension sources, or to the translate function `t` that
+// src/card.ts receives (the extension passes vscode.l10n.t).
 function l10nStrings(): Set<string> {
   const out = new Set<string>();
   const srcDir = path.join(root, 'src');
   for (const f of fs.readdirSync(srcDir)) {
     if (!f.endsWith('.ts')) continue;
     const src = fs.readFileSync(path.join(srcDir, f), 'utf8');
-    for (const m of src.matchAll(/l10n\.t\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) out.add(m[2].replace(/\\(.)/g, '$1'));
+    for (const m of src.matchAll(/(?:l10n\.|(?<![\w.]))t\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) out.add(m[2].replace(/\\(.)/g, '$1'));
   }
   return out;
 }
