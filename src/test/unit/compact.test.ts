@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compact } from '../compact';
+import { compact } from '../../compact';
 
 test('Spanish Recap: openers, done, next step and the /config suffix go', () => {
   assert.equal(
