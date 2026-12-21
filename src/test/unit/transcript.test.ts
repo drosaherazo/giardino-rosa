@@ -10,6 +10,7 @@ import {
   TEXT_MAX,
   clip,
   cut,
+  nativePath,
   promptRaw,
   readHistory,
   readTranscriptTail,
@@ -119,6 +120,27 @@ test('readTranscriptTail: every field from a normal session', () => {
   assert.deepEqual(info.activity, { type: 'tool', title: 'Read', detail: 'auth.ts' });
   assert.equal(info.reply?.full, 'Looking at it.');
   assert.equal(info.recap, null, 'no Recap after the last request');
+});
+
+test('readTranscriptTail: the folder is the newest cwd, not the one the session started in', () => {
+  const info = readTranscriptTail(
+    transcript([
+      user('Go to the app', { cwd: '/work/FRONT' }),
+      assistant([text('In the app now.')]),
+      user('Check the endpoints', { cwd: '/work/FRONT/app' }),
+      { ...assistant([text('Subagent')], { isSidechain: true }), cwd: '/elsewhere' },
+    ])
+  );
+  assert.equal(info.cwd, nativePath('/work/FRONT/app'), 'sidechain records do not move the folder');
+  assert.equal(readTranscriptTail(transcript([user('No folder here')])).cwd, undefined);
+});
+
+test('nativePath: Git Bash drive paths become Windows paths, only on Windows', () => {
+  assert.equal(nativePath('/c/Users/me/FRONT/app', 'win32'), 'C:\\Users\\me\\FRONT\\app');
+  assert.equal(nativePath('/d', 'win32'), 'D:\\');
+  assert.equal(nativePath('C:\\Users\\me', 'win32'), 'C:\\Users\\me');
+  assert.equal(nativePath('/work/app', 'win32'), '/work/app', 'not a drive letter');
+  assert.equal(nativePath('/c/Users/me', 'linux'), '/c/Users/me');
 });
 
 test('readTranscriptTail: a Recap after the last request is the Fresh Recap', () => {

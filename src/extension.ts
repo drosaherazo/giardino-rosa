@@ -464,7 +464,8 @@ function registerCardCommands(context: vscode.ExtensionContext, model: SessionsM
     ),
     vscode.commands.registerCommand(
       'giardinoRosa.card.revealFolder',
-      card((it) => it.session.cwd && vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(it.session.cwd)))
+      // The folder the Card shows: where the Session works now.
+      card((it) => it.snapshot.cwd && vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(it.snapshot.cwd)))
     ),
     vscode.commands.registerCommand(
       'giardinoRosa.card.compact',
@@ -674,11 +675,11 @@ class SessionsModel {
         kind: it.kind,
         waits: it.waits,
         since: stateSince(it.session, now),
-        branch: this.git.branch(it.session.cwd),
         active: !!it.terminal && vscode.window.activeTerminal === it.terminal,
       };
-      it.snapshot =
-        it.session.service === 'antigravity' ? agySnapshot(base, agy) : claudeSnapshot(base);
+      const snapshot = it.session.service === 'antigravity' ? agySnapshot(base, agy) : claudeSnapshot(base);
+      // The branch of the folder the Session works in now, which can differ from the one it started in.
+      it.snapshot = { ...snapshot, branch: this.git.branch(snapshot.cwd) };
     }
     // A session seen for the first time only records its kind: no event for sessions already open.
     // Its first sight fixes its place in the static order: the start time of the process, so that the sessions
@@ -759,6 +760,9 @@ function claudeSnapshot(base: SessionSnapshot): SessionSnapshot {
   const asked = info.prompt !== undefined;
   return {
     ...base,
+    // The registry keeps the start folder; the transcript, the folder after a `cd`. The transcript file
+    // stays under the start folder, so `reg` above keeps `base.cwd`.
+    cwd: info.cwd || base.cwd,
     topic: availOf(info.topic, asked ? 'pending' : 'no-request'),
     prompt: availOf(info.prompt, 'no-request'),
     step: availOf(info.activity, asked ? 'pending' : 'no-request'),

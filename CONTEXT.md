@@ -32,6 +32,10 @@ _Avoid_: Mandatory field, core field
 A Required component shown without a value, with the reason in its tooltip: either the Service cannot give it, or the Session has none yet (no git repository, no request yet). A Session whose process is down keeps its last known values instead.
 _Avoid_: Empty field, missing field, hidden field
 
+**Session folder**:
+The folder that a Session works in now. It can differ from the folder the Session started in: the agent can move into a subfolder, such as one repository of a workspace. The folder and branch components show the Session folder, and the branch comes from git on it.
+_Avoid_: Start folder, launch folder, project folder, cwd
+
 **Conditional component**:
 A Card component that shows only when it has something to show, for every Service alike: the active subagents (none when zero) and the Recap (only a Fresh Recap).
 _Avoid_: Optional field, extra
