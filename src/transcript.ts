@@ -22,6 +22,11 @@ export interface TranscriptInfo {
   /** The Fresh Recap, or null when a request came after the last Recap. */
   recap?: CardText | null;
   topic?: string;
+  /**
+   * The folder the Session works in now. It is not always the folder it started in: the Bash tool can `cd`
+   * into a subfolder, and the registry keeps only the start folder.
+   */
+  cwd?: string;
 }
 
 /** The content blocks of a transcript message that the view reads. */
@@ -51,6 +56,7 @@ export type ToolInput = Partial<
 /** One line of a transcript (.jsonl). Only the fields the view reads. */
 export interface TranscriptLine {
   type?: string;
+  cwd?: string;
   isSidechain?: boolean;
   isMeta?: boolean;
   message?: {
@@ -130,6 +136,14 @@ export function toolDetail(input: ToolInput | undefined): string {
   return t.length > 90 ? t.slice(0, 89) + '…' : t;
 }
 
+// A folder as the transcript records it -> a path for this machine. On Windows, Claude Code sometimes
+// records the Git Bash form (/c/Users/...): the fs calls read that as C:\c\Users\...
+export function nativePath(p: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== 'win32') return p;
+  const m = /^\/([a-zA-Z])(?:\/(.*))?$/.exec(p);
+  return m ? `${m[1].toUpperCase()}:\\${(m[2] || '').replace(/\//g, '\\')}` : p;
+}
+
 // Reads only the last 512 KB, newest line first, and stops when every field is found.
 // Only lines that can hold a missing field are parsed.
 // recap: the Fresh Recap, or null when a request came after the last Recap (it describes a past state).
@@ -185,12 +199,16 @@ export function readTranscriptTail(file: string): TranscriptInfo {
       }
       const wantAssistant =
         (out.activity === undefined || out.reply === undefined) && line.includes('"type":"assistant"');
-      if (wantUsage || wantUser || wantAssistant) {
+      const wantCwd = out.cwd === undefined && line.includes('"cwd":"');
+      if (wantUsage || wantUser || wantAssistant || wantCwd) {
         let j: TranscriptLine | undefined;
         try {
           j = JSON.parse(line);
         } catch {
           j = undefined;
+        }
+        if (wantCwd && j && !j.isSidechain && typeof j.cwd === 'string' && j.cwd.trim()) {
+          out.cwd = nativePath(j.cwd.trim());
         }
         if (j && !j.isSidechain && j.message) {
           if (wantUsage && j.message.usage) {
@@ -227,7 +245,8 @@ export function readTranscriptTail(file: string): TranscriptInfo {
         out.activity !== undefined &&
         out.reply !== undefined &&
         out.recap !== undefined &&
-        out.topic !== undefined
+        out.topic !== undefined &&
+        out.cwd !== undefined
       )
         break;
     }
